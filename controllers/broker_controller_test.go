@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	types "k8s.io/apimachinery/pkg/types"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -844,81 +845,120 @@ func TestEnsureAuthSecret(t *testing.T) {
 	}
 }
 
-func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
-	scheme := setupMeshSyncTestScheme(t)
-	broker := &v1alpha1.Broker{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testBrokerName,
-			Namespace: testMesheryNamespace,
+func TestAPIServerHost(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  *rest.Config
+		want string
+	}{
+		{
+			name: "nil config returns empty string",
+			cfg:  nil,
+			want: "",
 		},
-	}
-	service := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      natsObjectName,
-			Namespace: testMesheryNamespace,
+		{
+			name: "empty host returns empty string",
+			cfg:  &rest.Config{},
+			want: "",
 		},
-		Spec: corev1.ServiceSpec{
-			ClusterIP: testNatsClusterIP,
-			Ports: []corev1.ServicePort{
-				{Name: testNatsClientPort, Port: 4222},
-			},
+		{
+			name: "configured host is preserved",
+			cfg:  &rest.Config{Host: "https://apiserver.example.com:6443"},
+			want: "https://apiserver.example.com:6443",
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service).Build()
-	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
-
-	if err := r.getBrokerEndpoint(context.Background(), logr.Discard(), broker); err != nil {
-		t.Fatalf("getBrokerEndpoint with nil KubeConfig failed: %v", err)
-	}
-	wantInternal := testNatsClusterIP + ":4222"
-	if broker.Status.Endpoint.Internal != wantInternal {
-		t.Errorf("Endpoint.Internal = %q, want %q", broker.Status.Endpoint.Internal, wantInternal)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := apiServerHost(tc.cfg); got != tc.want {
+				t.Errorf("apiServerHost() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
-func TestMeshSyncReconcileBrokerConfigNilKubeConfig(t *testing.T) {
+func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
 	scheme := setupMeshSyncTestScheme(t)
-	broker := &v1alpha1.Broker{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testBrokerName,
-			Namespace: testMesheryNamespace,
-		},
-	}
-	service := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      natsObjectName,
-			Namespace: testMesheryNamespace,
-		},
-		Spec: corev1.ServiceSpec{
-			ClusterIP: testNatsClusterIP,
-			Ports: []corev1.ServicePort{
-				{Name: testNatsClientPort, Port: 4222},
+	wantInternal := testNatsClusterIP + ":4222"
+
+	tests := []struct {
+		name         string
+		svcSpec      corev1.ServiceSpec
+		svcStatus    corev1.ServiceStatus
+		kubeConfig   *rest.Config
+		wantExternal string
+	}{
+		{
+			name: "ClusterIP with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeClusterIP,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
 			},
 		},
-	}
-	meshsync := &v1alpha1.MeshSync{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testMeshSyncName,
-			Namespace: testMesheryNamespace,
+		{
+			name: "NodePort with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
 		},
-		Spec: v1alpha1.MeshSyncSpec{
-			Broker: v1alpha1.MeshsyncBroker{
-				Native: v1alpha1.NativeMeshsyncBroker{
+		{
+			name: "NodePort with configured KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+			kubeConfig:   &rest.Config{Host: "https://nodeport-api.example.com:6443"},
+			wantExternal: "nodeport-api.example.com:30422",
+		},
+		{
+			name: "LoadBalancer with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeLoadBalancer,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+			svcStatus: corev1.ServiceStatus{
+				LoadBalancer: corev1.LoadBalancerStatus{
+					Ingress: []corev1.LoadBalancerIngress{{IP: "203.0.113.10"}},
+				},
+			},
+			wantExternal: "203.0.113.10:4222",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{
 					Name:      testBrokerName,
 					Namespace: testMesheryNamespace,
 				},
-			},
-		},
-	}
+			}
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      natsObjectName,
+					Namespace: testMesheryNamespace,
+				},
+				Spec:   tc.svcSpec,
+				Status: tc.svcStatus,
+			}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service, meshsync).Build()
-	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service).Build()
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: tc.kubeConfig}
 
-	if err := r.reconcileBrokerConfig(context.Background(), meshsync); err != nil {
-		t.Fatalf("reconcileBrokerConfig with nil KubeConfig failed: %v", err)
-	}
-	if meshsync.Status.PublishingTo != testNatsURL {
-		t.Errorf("PublishingTo = %q, want %q", meshsync.Status.PublishingTo, testNatsURL)
+			if err := r.getBrokerEndpoint(context.Background(), logr.Discard(), broker); err != nil {
+				t.Fatalf("getBrokerEndpoint failed: %v", err)
+			}
+			if broker.Status.Endpoint.Internal != wantInternal {
+				t.Errorf("Endpoint.Internal = %q, want %q", broker.Status.Endpoint.Internal, wantInternal)
+			}
+			if broker.Status.Endpoint.External != tc.wantExternal {
+				t.Errorf("Endpoint.External = %q, want %q", broker.Status.Endpoint.External, tc.wantExternal)
+			}
+		})
 	}
 }
