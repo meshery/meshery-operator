@@ -586,6 +586,90 @@ func TestMeshSyncEnsureBrokerTokenSecretCrossNamespace(t *testing.T) {
 	}
 }
 
+func TestMeshSyncEnsureBrokerTokenSecretMissingToken(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	tests := []struct {
+		secretData map[string][]byte
+		name       string
+		crossNs    bool
+	}{
+		{
+			secretData: map[string][]byte{},
+			name:       "SameNamespaceEmptyData",
+			crossNs:    false,
+		},
+		{
+			secretData: map[string][]byte{authTokenKey: []byte("")},
+			name:       "SameNamespaceEmptyTokenValue",
+			crossNs:    false,
+		},
+		{
+			secretData: map[string][]byte{"other-key": []byte("some-value")},
+			name:       "CrossNamespaceMissingTokenKey",
+			crossNs:    true,
+		},
+		{
+			secretData: nil,
+			name:       "CrossNamespaceNilData",
+			crossNs:    true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			targetNs := testMesheryNamespace
+			if tt.crossNs {
+				targetNs = testOtherNamespace
+			}
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      brokerpackage.AuthSecretName,
+					Namespace: testMesheryNamespace,
+				},
+				Data: tt.secretData,
+			}
+			m := &v1alpha1.MeshSync{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testSyncName,
+					Namespace: targetNs,
+					UID:       types.UID("test-ms-token-uid"),
+				},
+				Spec: v1alpha1.MeshSyncSpec{
+					Broker: v1alpha1.MeshsyncBroker{
+						Native: v1alpha1.NativeMeshsyncBroker{
+							Name:      testBrokerName,
+							Namespace: testMesheryNamespace,
+						},
+					},
+				},
+			}
+
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, m).Build()
+			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+			secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+			if err == nil {
+				t.Fatal("expected error for tokenless auth Secret, got nil")
+			}
+			if code := meshkiterrors.GetCode(err); code != ErrAuthSecretMissingTokenCode {
+				t.Errorf("error code = %q, want %q (err: %v)", code, ErrAuthSecretMissingTokenCode, err)
+			}
+			if secretName != "" {
+				t.Errorf("secretName = %q, want empty", secretName)
+			}
+
+			if tt.crossNs {
+				mirror := &corev1.Secret{}
+				mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testOtherNamespace}
+				if getErr := c.Get(context.Background(), mirrorKey, mirror); !apierrors.IsNotFound(getErr) {
+					t.Errorf("expected mirrored secret to not exist, got err: %v", getErr)
+				}
+			}
+		})
+	}
+}
+
 // TestMeshSyncFailuresAreReportedOnReady verifies broker config, workload apply,
 // and health failures set Ready=False with the reason and the structured error,
 // rather than the contradictory Failed=False condition earlier releases wrote
