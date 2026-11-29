@@ -242,9 +242,18 @@ func (r *BrokerReconciler) checkBrokerHealth(ctx context.Context, baseResource *
 	return nil
 }
 
+// apiServerHost returns the Kubernetes API server host when a rest.Config is
+// provided, or an empty string otherwise.
+func apiServerHost(cfg *rest.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Host
+}
+
 // getBrokerEndpoint retrieves the broker endpoint
 func (r *BrokerReconciler) getBrokerEndpoint(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) error {
-	if err := brokerpackage.GetEndpoint(ctx, baseResource, r.Client, r.KubeConfig.Host); err != nil {
+	if err := brokerpackage.GetEndpoint(ctx, baseResource, r.Client, apiServerHost(r.KubeConfig)); err != nil {
 		err = ErrGetEndpoint(err)
 		log.Error(err, "Unable to get the broker endpoint")
 		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "EndpointFailed", err.Error())

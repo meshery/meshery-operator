@@ -843,3 +843,82 @@ func TestEnsureAuthSecret(t *testing.T) {
 		})
 	}
 }
+
+func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	broker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testBrokerName,
+			Namespace: testMesheryNamespace,
+		},
+	}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      natsObjectName,
+			Namespace: testMesheryNamespace,
+		},
+		Spec: corev1.ServiceSpec{
+			ClusterIP: testNatsClusterIP,
+			Ports: []corev1.ServicePort{
+				{Name: testNatsClientPort, Port: 4222},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service).Build()
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	if err := r.getBrokerEndpoint(context.Background(), logr.Discard(), broker); err != nil {
+		t.Fatalf("getBrokerEndpoint with nil KubeConfig failed: %v", err)
+	}
+	wantInternal := testNatsClusterIP + ":4222"
+	if broker.Status.Endpoint.Internal != wantInternal {
+		t.Errorf("Endpoint.Internal = %q, want %q", broker.Status.Endpoint.Internal, wantInternal)
+	}
+}
+
+func TestMeshSyncReconcileBrokerConfigNilKubeConfig(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	broker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testBrokerName,
+			Namespace: testMesheryNamespace,
+		},
+	}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      natsObjectName,
+			Namespace: testMesheryNamespace,
+		},
+		Spec: corev1.ServiceSpec{
+			ClusterIP: testNatsClusterIP,
+			Ports: []corev1.ServicePort{
+				{Name: testNatsClientPort, Port: 4222},
+			},
+		},
+	}
+	meshsync := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testMeshSyncName,
+			Namespace: testMesheryNamespace,
+		},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service, meshsync).Build()
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	if err := r.reconcileBrokerConfig(context.Background(), meshsync); err != nil {
+		t.Fatalf("reconcileBrokerConfig with nil KubeConfig failed: %v", err)
+	}
+	if meshsync.Status.PublishingTo != testNatsURL {
+		t.Errorf("PublishingTo = %q, want %q", meshsync.Status.PublishingTo, testNatsURL)
+	}
+}

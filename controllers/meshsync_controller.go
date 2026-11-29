@@ -430,7 +430,7 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 			}
 		}
 
-		err := brokerpackage.GetEndpoint(ctx, brokerresource, r.Client, r.KubeConfig.Host)
+		err := brokerpackage.GetEndpoint(ctx, brokerresource, r.Client, apiServerHost(r.KubeConfig))
 		if err != nil {
 			return ErrGetEndpoint(err)
 		}
