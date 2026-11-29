@@ -285,6 +285,89 @@ func TestMeshSyncReconcileBrokerConfig(t *testing.T) {
 	})
 }
 
+func TestMeshSyncReconcileBrokerConfigNilKubeConfig(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	tests := []struct {
+		name      string
+		svcSpec   corev1.ServiceSpec
+		svcStatus corev1.ServiceStatus
+	}{
+		{
+			name: "ClusterIP with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeClusterIP,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+		},
+		{
+			name: "NodePort with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+		},
+		{
+			name: "LoadBalancer with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeLoadBalancer,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+			svcStatus: corev1.ServiceStatus{
+				LoadBalancer: corev1.LoadBalancerStatus{
+					Ingress: []corev1.LoadBalancerIngress{{IP: "203.0.113.11"}},
+				},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+			}
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      natsObjectName,
+					Namespace: testMesheryNamespace,
+				},
+				Spec:   tc.svcSpec,
+				Status: tc.svcStatus,
+			}
+			meshsync := &v1alpha1.MeshSync{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testMeshSyncName,
+					Namespace: testMesheryNamespace,
+				},
+				Spec: v1alpha1.MeshSyncSpec{
+					Broker: v1alpha1.MeshsyncBroker{
+						Native: v1alpha1.NativeMeshsyncBroker{
+							Name:      testBrokerName,
+							Namespace: testMesheryNamespace,
+						},
+					},
+				},
+			}
+
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service, meshsync).Build()
+			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+			if err := r.reconcileBrokerConfig(context.Background(), meshsync); err != nil {
+				t.Fatalf("reconcileBrokerConfig with nil KubeConfig failed: %v", err)
+			}
+			if meshsync.Status.PublishingTo != testNatsURL {
+				t.Errorf("PublishingTo = %q, want %q", meshsync.Status.PublishingTo, testNatsURL)
+			}
+		})
+	}
+}
+
 // TestMeshSyncReconcileBrokerConfigOverrides covers the override, not-found,
 // and custom-URL paths. It is split from TestMeshSyncReconcileBrokerConfig so
 // neither function exceeds the cyclop complexity limit.

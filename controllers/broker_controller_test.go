@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	types "k8s.io/apimachinery/pkg/types"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -839,6 +840,124 @@ func TestEnsureAuthSecret(t *testing.T) {
 			}
 			if tc.wantOther != "" && string(secret.Data[testOtherValue]) != tc.wantOther {
 				t.Errorf("other key = %q, want %q", secret.Data[testOtherValue], tc.wantOther)
+			}
+		})
+	}
+}
+
+func TestAPIServerHost(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  *rest.Config
+		want string
+	}{
+		{
+			name: "nil config returns empty string",
+			cfg:  nil,
+			want: "",
+		},
+		{
+			name: "empty host returns empty string",
+			cfg:  &rest.Config{},
+			want: "",
+		},
+		{
+			name: "configured host is preserved",
+			cfg:  &rest.Config{Host: "https://apiserver.example.com:6443"},
+			want: "https://apiserver.example.com:6443",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := apiServerHost(tc.cfg); got != tc.want {
+				t.Errorf("apiServerHost() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	wantInternal := testNatsClusterIP + ":4222"
+
+	tests := []struct {
+		name         string
+		svcSpec      corev1.ServiceSpec
+		svcStatus    corev1.ServiceStatus
+		kubeConfig   *rest.Config
+		wantExternal string
+	}{
+		{
+			name: "ClusterIP with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeClusterIP,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+		},
+		{
+			name: "NodePort with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+		},
+		{
+			name: "NodePort with configured KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+			kubeConfig:   &rest.Config{Host: "https://nodeport-api.example.com:6443"},
+			wantExternal: "nodeport-api.example.com:30422",
+		},
+		{
+			name: "LoadBalancer with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeLoadBalancer,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+			svcStatus: corev1.ServiceStatus{
+				LoadBalancer: corev1.LoadBalancerStatus{
+					Ingress: []corev1.LoadBalancerIngress{{IP: "203.0.113.10"}},
+				},
+			},
+			wantExternal: "203.0.113.10:4222",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+			}
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      natsObjectName,
+					Namespace: testMesheryNamespace,
+				},
+				Spec:   tc.svcSpec,
+				Status: tc.svcStatus,
+			}
+
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service).Build()
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: tc.kubeConfig}
+
+			if err := r.getBrokerEndpoint(context.Background(), logr.Discard(), broker); err != nil {
+				t.Fatalf("getBrokerEndpoint failed: %v", err)
+			}
+			if broker.Status.Endpoint.Internal != wantInternal {
+				t.Errorf("Endpoint.Internal = %q, want %q", broker.Status.Endpoint.Internal, wantInternal)
+			}
+			if broker.Status.Endpoint.External != tc.wantExternal {
+				t.Errorf("Endpoint.External = %q, want %q", broker.Status.Endpoint.External, tc.wantExternal)
 			}
 		})
 	}
