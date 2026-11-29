@@ -24,20 +24,21 @@ import (
 // Error codes. Codes are unique within this component; allocate the next free
 // code from helpers/component_info.json and bump its next_error_code.
 const (
-	ErrGetMeshsyncCode       = "1001"
-	ErrCreateMeshsyncCode    = "1002"
-	ErrReconcileMeshsyncCode = "1003"
-	ErrGetBrokerCode         = "1004"
-	ErrCreateBrokerCode      = "1005"
-	ErrReconcileBrokerCode   = "1006"
-	ErrReconcileCRCode       = "1007"
-	ErrDeleteMeshsyncCode    = "1008"
-	ErrDeleteBrokerCode      = "1009"
-	ErrCheckHealthCode       = "1010"
-	ErrGetEndpointCode       = "1011"
-	ErrUpdateResourceCode    = "1012"
-	ErrMarshalCode           = "1017"
-	ErrCleanupBrokerCode     = "1022"
+	ErrGetMeshsyncCode            = "1001"
+	ErrCreateMeshsyncCode         = "1002"
+	ErrReconcileMeshsyncCode      = "1003"
+	ErrGetBrokerCode              = "1004"
+	ErrCreateBrokerCode           = "1005"
+	ErrReconcileBrokerCode        = "1006"
+	ErrReconcileCRCode            = "1007"
+	ErrDeleteMeshsyncCode         = "1008"
+	ErrDeleteBrokerCode           = "1009"
+	ErrCheckHealthCode            = "1010"
+	ErrGetEndpointCode            = "1011"
+	ErrUpdateResourceCode         = "1012"
+	ErrMarshalCode                = "1017"
+	ErrCleanupBrokerCode          = "1022"
+	ErrAuthSecretMissingTokenCode = "1025"
 )
 
 // ErrGetMeshsync is returned when the MeshSync custom resource cannot be fetched.
@@ -164,4 +165,13 @@ func ErrCleanupBroker(namespace, name string, err error) error {
 		[]string{fmt.Sprintf("Broker %s/%s: %s", namespace, name, err.Error())},
 		[]string{"The operator could not inspect or delete obsolete broker workloads and services during an upgrade"},
 		[]string{"Inspect the Broker Cleanup condition and operator logs, and confirm RBAC permits listing MeshSync deployments and deleting broker StatefulSets and Services"})
+}
+
+// ErrAuthSecretMissingToken is returned when the broker's authentication Secret has no token key.
+func ErrAuthSecretMissingToken(namespace, name string) error {
+	return meshkiterrors.New(ErrAuthSecretMissingTokenCode, meshkiterrors.Alert,
+		[]string{"Broker authentication Secret does not contain a valid token"},
+		[]string{fmt.Sprintf("Secret %s/%s contains an empty or missing auth token", namespace, name)},
+		[]string{"The broker authentication Secret was created without a token, or the token has not been generated yet"},
+		[]string{"Wait for the Broker controller to generate/repair the token, or recreate the meshery-nats-auth Secret with a valid token"})
 }

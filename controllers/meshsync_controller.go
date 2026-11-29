@@ -77,6 +77,9 @@ const (
 	legacyFailedCondition = "Failed"
 )
 
+// natsTokenSecretKey is the key in the meshery-nats-auth Secret holding the NATS token.
+const natsTokenSecretKey = "token"
+
 // +kubebuilder:rbac:groups=meshery.io,resources=meshsyncs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=meshery.io,resources=meshsyncs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=meshery.io,resources=meshsyncs/finalizers,verbs=update
@@ -463,6 +466,9 @@ func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mes
 			return "", nil // token auth not in use
 		}
 		return "", err
+	}
+	if len(src.Data[natsTokenSecretKey]) == 0 {
+		return "", ErrAuthSecretMissingToken(brokerNamespace, brokerpackage.AuthSecretName)
 	}
 	if brokerNamespace == m.Namespace {
 		return brokerpackage.AuthSecretName, nil

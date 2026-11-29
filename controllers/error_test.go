@@ -23,6 +23,8 @@ import (
 	meshkiterrors "github.com/meshery/meshkit/errors"
 )
 
+const errBoom = "boom"
+
 // assertMeshkitError verifies a constructor returns a MeshKit structured error
 // carrying the expected code, Alert severity, and the underlying cause.
 func assertMeshkitError(t *testing.T, err error, wantCode, wantCause string) {
@@ -42,55 +44,55 @@ func assertMeshkitError(t *testing.T, err error, wantCode, wantCause string) {
 }
 
 func TestErrGetMeshsync(t *testing.T) {
-	assertMeshkitError(t, ErrGetMeshsync(errors.New("boom")), ErrGetMeshsyncCode, "boom")
+	assertMeshkitError(t, ErrGetMeshsync(errors.New(errBoom)), ErrGetMeshsyncCode, errBoom)
 }
 
 func TestErrCreateMeshsync(t *testing.T) {
-	assertMeshkitError(t, ErrCreateMeshsync(errors.New("boom")), ErrCreateMeshsyncCode, "boom")
+	assertMeshkitError(t, ErrCreateMeshsync(errors.New(errBoom)), ErrCreateMeshsyncCode, errBoom)
 }
 
 func TestErrDeleteMeshsync(t *testing.T) {
-	assertMeshkitError(t, ErrDeleteMeshsync(errors.New("boom")), ErrDeleteMeshsyncCode, "boom")
+	assertMeshkitError(t, ErrDeleteMeshsync(errors.New(errBoom)), ErrDeleteMeshsyncCode, errBoom)
 }
 
 func TestErrReconcileMeshsync(t *testing.T) {
-	assertMeshkitError(t, ErrReconcileMeshsync(errors.New("boom")), ErrReconcileMeshsyncCode, "boom")
+	assertMeshkitError(t, ErrReconcileMeshsync(errors.New(errBoom)), ErrReconcileMeshsyncCode, errBoom)
 }
 
 func TestErrGetBroker(t *testing.T) {
-	assertMeshkitError(t, ErrGetBroker(errors.New("boom")), ErrGetBrokerCode, "boom")
+	assertMeshkitError(t, ErrGetBroker(errors.New(errBoom)), ErrGetBrokerCode, errBoom)
 }
 
 func TestErrCreateBroker(t *testing.T) {
-	assertMeshkitError(t, ErrCreateBroker(errors.New("boom")), ErrCreateBrokerCode, "boom")
+	assertMeshkitError(t, ErrCreateBroker(errors.New(errBoom)), ErrCreateBrokerCode, errBoom)
 }
 
 func TestErrDeleteBroker(t *testing.T) {
-	assertMeshkitError(t, ErrDeleteBroker(errors.New("boom")), ErrDeleteBrokerCode, "boom")
+	assertMeshkitError(t, ErrDeleteBroker(errors.New(errBoom)), ErrDeleteBrokerCode, errBoom)
 }
 
 func TestErrReconcileBroker(t *testing.T) {
-	assertMeshkitError(t, ErrReconcileBroker(errors.New("boom")), ErrReconcileBrokerCode, "boom")
+	assertMeshkitError(t, ErrReconcileBroker(errors.New(errBoom)), ErrReconcileBrokerCode, errBoom)
 }
 
 func TestErrReconcileCR(t *testing.T) {
-	assertMeshkitError(t, ErrReconcileCR(errors.New("boom")), ErrReconcileCRCode, "boom")
+	assertMeshkitError(t, ErrReconcileCR(errors.New(errBoom)), ErrReconcileCRCode, errBoom)
 }
 
 func TestErrCheckHealth(t *testing.T) {
-	assertMeshkitError(t, ErrCheckHealth(errors.New("boom")), ErrCheckHealthCode, "boom")
+	assertMeshkitError(t, ErrCheckHealth(errors.New(errBoom)), ErrCheckHealthCode, errBoom)
 }
 
 func TestErrGetEndpoint(t *testing.T) {
-	assertMeshkitError(t, ErrGetEndpoint(errors.New("boom")), ErrGetEndpointCode, "boom")
+	assertMeshkitError(t, ErrGetEndpoint(errors.New(errBoom)), ErrGetEndpointCode, errBoom)
 }
 
 func TestErrUpdateResource(t *testing.T) {
-	assertMeshkitError(t, ErrUpdateResource(errors.New("boom")), ErrUpdateResourceCode, "boom")
+	assertMeshkitError(t, ErrUpdateResource(errors.New(errBoom)), ErrUpdateResourceCode, errBoom)
 }
 
 func TestErrMarshal(t *testing.T) {
-	assertMeshkitError(t, ErrMarshal(errors.New("boom")), ErrMarshalCode, "boom")
+	assertMeshkitError(t, ErrMarshal(errors.New(errBoom)), ErrMarshalCode, errBoom)
 }
 
 // TestErrorCodesUnique guards against the historical code collision between the
@@ -102,6 +104,7 @@ func TestErrorCodesUnique(t *testing.T) {
 		ErrGetBrokerCode, ErrCreateBrokerCode, ErrReconcileBrokerCode,
 		ErrReconcileCRCode, ErrDeleteMeshsyncCode, ErrDeleteBrokerCode,
 		ErrCheckHealthCode, ErrGetEndpointCode, ErrUpdateResourceCode, ErrMarshalCode,
+		ErrCleanupBrokerCode, ErrAuthSecretMissingTokenCode,
 	}
 	seen := make(map[string]bool, len(codes))
 	for _, c := range codes {
@@ -113,5 +116,9 @@ func TestErrorCodesUnique(t *testing.T) {
 }
 
 func TestErrCleanupBroker(t *testing.T) {
-	assertMeshkitError(t, ErrCleanupBroker("namespace", "broker", errors.New("boom")), ErrCleanupBrokerCode, "namespace/broker: boom")
+	assertMeshkitError(t, ErrCleanupBroker("namespace", "broker", errors.New(errBoom)), ErrCleanupBrokerCode, "namespace/broker: "+errBoom)
+}
+
+func TestErrAuthSecretMissingToken(t *testing.T) {
+	assertMeshkitError(t, ErrAuthSecretMissingToken("meshery", "meshery-nats-auth"), ErrAuthSecretMissingTokenCode, "meshery/meshery-nats-auth contains an empty or missing auth token")
 }
