@@ -104,12 +104,26 @@ func GetServerObject(m *mesheryv1alpha1.MeshSync, tokenSecret string, opts ...Se
 		version := resolveVersion(m.Spec.Version)
 		applyVersion(&obj.Spec.Template.Spec.Containers[0], version)
 		applyProbes(&obj.Spec.Template.Spec.Containers[0], version)
-		setBrokerURL(&obj.Spec.Template.Spec.Containers[0], m.Status.PublishingTo, tokenSecret)
+		setBrokerURL(&obj.Spec.Template.Spec.Containers[0], resolveBrokerURL(m), tokenSecret)
 	}
 	for _, opt := range opts {
 		opt(obj)
 	}
 	return obj
+}
+
+// resolveBrokerURL determines the target NATS endpoint URL for the MeshSync pod.
+// When a custom broker URL is configured on spec, that URL is used (preserving
+// any userinfo credentials required for container authentication). Otherwise,
+// it falls back to the endpoint recorded in status.publishingTo.
+func resolveBrokerURL(m *mesheryv1alpha1.MeshSync) string {
+	if m != nil && m.Spec.Broker.Custom.URL != "" {
+		return m.Spec.Broker.Custom.URL
+	}
+	if m != nil {
+		return m.Status.PublishingTo
+	}
+	return ""
 }
 
 // resolveVersion is the single place spec.version becomes a concrete image tag.
@@ -215,6 +229,7 @@ func setBrokerURL(container *corev1.Container, rawURL, tokenSecret string) {
 	}
 	value := ensureNatsScheme(rawURL)
 	if tokenSecret == "" {
+		container.Env = removeEnv(container.Env, natsTokenEnv)
 		setEnvValue(container, brokerURLEnv, value)
 		return
 	}

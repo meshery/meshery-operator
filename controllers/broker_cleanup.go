@@ -207,6 +207,9 @@ func (r *BrokerReconciler) brokerMigrationReady(ctx context.Context, broker *mes
 	}
 	for i := range meshsyncs.Items {
 		m := &meshsyncs.Items[i]
+		if m.Spec.Broker.Custom.URL != "" {
+			continue
+		}
 		if m.Spec.Broker.Native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
 			continue
 		}

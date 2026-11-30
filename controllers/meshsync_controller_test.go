@@ -528,13 +528,47 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 		}
 	})
 
+	t.Run("CustomBrokerURLWithNativeSetReturnsEmpty", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      brokerpackage.AuthSecretName,
+				Namespace: testMesheryNamespace,
+			},
+			Data: map[string][]byte{natsTokenSecretKey: []byte("test-token")},
+		}
+		m := &v1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{Name: testSyncName, Namespace: testMesheryNamespace},
+			Spec: v1alpha1.MeshSyncSpec{
+				Broker: v1alpha1.MeshsyncBroker{
+					Native: v1alpha1.NativeMeshsyncBroker{
+						Name:      testBrokerName,
+						Namespace: testMesheryNamespace,
+					},
+					Custom: v1alpha1.CustomMeshsyncBroker{
+						URL: "nats://external-nats.corp.internal:4222",
+					},
+				},
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, m).Build()
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+		secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if secretName != "" {
+			t.Errorf("secretName = %q, want empty when custom URL is configured", secretName)
+		}
+	})
+
 	t.Run("SameNamespaceExplicit", func(t *testing.T) {
 		secret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      brokerpackage.AuthSecretName,
 				Namespace: testMesheryNamespace,
 			},
-			Data: map[string][]byte{"token": []byte("test-token")},
+			Data: map[string][]byte{natsTokenSecretKey: []byte("test-token")},
 		}
 		m := &v1alpha1.MeshSync{
 			ObjectMeta: metav1.ObjectMeta{Name: testSyncName, Namespace: testMesheryNamespace},
@@ -565,7 +599,7 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 				Name:      brokerpackage.AuthSecretName,
 				Namespace: testMesheryNamespace,
 			},
-			Data: map[string][]byte{"token": []byte("test-token")},
+			Data: map[string][]byte{natsTokenSecretKey: []byte("test-token")},
 		}
 		// Namespace omitted in native
 		m := &v1alpha1.MeshSync{
@@ -1151,4 +1185,166 @@ func TestMeshSyncMeshsyncsForAuthSecret(t *testing.T) {
 			t.Errorf("expected nil for secret without namespace, got %+v", reqs)
 		}
 	})
+}
+
+//nolint:gosec // G101: fixture URLs test userinfo sanitization, not credentials
+func TestSanitizePublishingURL(t *testing.T) {
+	const cleanBrokerURL = "nats://clean-broker.corp.internal:4222"
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "empty input",
+			input:    "",
+			expected: "",
+		},
+		{
+			name:     "clean URL without credentials",
+			input:    cleanBrokerURL,
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with username and password",
+			input:    "nats://user:pass@clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with token-only userinfo",
+			input:    "nats://tokenVal@clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with encoded credentials and special characters",
+			input:    "nats://user%20name:custom%40auth!@clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with IPv6 host and credentials",
+			input:    "nats://user:pass@[2001:db8::1]:4222",
+			expected: "nats://[2001:db8::1]:4222",
+		},
+		{
+			name:     "URL without port and credentials",
+			input:    "nats://user:pass@broker.corp.internal",
+			expected: "nats://broker.corp.internal",
+		},
+		{
+			name:     "bare scheme-less URL with credentials",
+			input:    "user:pass@clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "bare scheme-less URL without credentials",
+			input:    "clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with alternative scheme and credentials",
+			input:    "tls://user:pass@clean-broker.corp.internal:4222",
+			expected: "tls://clean-broker.corp.internal:4222",
+		},
+		{
+			name:     "malformed URL with invalid percent escape fails closed",
+			input:    "nats://user:pass@%zz:4222",
+			expected: "",
+		},
+		{
+			name:     "URL without host fails closed",
+			input:    "nats://",
+			expected: "",
+		},
+		{
+			name:     "URL with credentials but empty host fails closed",
+			input:    "nats://user:pass@",
+			expected: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := sanitizePublishingURL(tt.input)
+			if got != tt.expected {
+				t.Errorf("sanitizePublishingURL(%q) = %q, want %q", tt.input, got, tt.expected)
+			}
+		})
+	}
+}
+
+//nolint:gosec // G101: fixture URLs test userinfo sanitization, not credentials
+func TestMeshSyncReconcileBrokerConfigCustomURLSanitization(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	const (
+		customURLWithUserinfo = "nats://user:pass@external-nats.corp.internal:4222"
+		sanitizedURL          = "nats://external-nats.corp.internal:4222"
+	)
+
+	meshsync := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testMeshSyncName,
+			Namespace: testMesheryNamespace,
+		},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Custom: v1alpha1.CustomMeshsyncBroker{
+					URL: customURLWithUserinfo,
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(meshsync).Build()
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+	err := r.reconcileBrokerConfig(context.Background(), meshsync)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if meshsync.Status.PublishingTo != sanitizedURL {
+		t.Errorf("PublishingTo = %q, want sanitized %q", meshsync.Status.PublishingTo, sanitizedURL)
+	}
+}
+
+//nolint:gosec // G101: fixture URLs test userinfo sanitization, not credentials
+func TestMeshSyncReconcileBrokerConfigCustomURLPrecedence(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	const (
+		customURLWithUserinfo = "nats://user:pass@external-nats.corp.internal:4222"
+		sanitizedURL          = "nats://external-nats.corp.internal:4222"
+	)
+
+	meshsync := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testMeshSyncName,
+			Namespace: testMesheryNamespace,
+		},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+				Custom: v1alpha1.CustomMeshsyncBroker{
+					URL: customURLWithUserinfo,
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(meshsync).Build()
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+	err := r.reconcileBrokerConfig(context.Background(), meshsync)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if meshsync.Status.PublishingTo != sanitizedURL {
+		t.Errorf("PublishingTo = %q, want sanitized %q", meshsync.Status.PublishingTo, sanitizedURL)
+	}
 }

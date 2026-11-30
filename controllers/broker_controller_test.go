@@ -316,6 +316,26 @@ func (f *brokerCleanupFixture) addMeshSyncNamespaceOnly() *v1.Deployment {
 	return d
 }
 
+func (f *brokerCleanupFixture) addMeshSyncCombinedNativeAndCustom() *v1.Deployment {
+	m := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: "consumer-combined", Namespace: testOtherNamespace, UID: "meshsync-combined-uid"},
+		Spec: v1alpha1.MeshSyncSpec{
+			Size: 1,
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: f.broker.Name, Namespace: f.broker.Namespace},
+				Custom: v1alpha1.CustomMeshsyncBroker{URL: "nats://custom-broker.corp:4222"},
+			},
+		},
+	}
+	m.Status.PublishingTo = "nats://custom-broker.corp:4222"
+	d := meshsyncpackage.GetServerObject(m, "").(*v1.Deployment)
+	d.Generation = 2
+	d.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(m, v1alpha1.GroupVersion.WithKind(testMeshSyncKind))}
+	d.Status = v1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 0, ReadyReplicas: 0, AvailableReplicas: 0}
+	f.objects = append(f.objects, m, d)
+	return d
+}
+
 func TestIsLegacyBrokerChild(t *testing.T) {
 	tests := []struct {
 		modify func(*v1alpha1.Broker, client.Object)
@@ -382,6 +402,7 @@ func TestBrokerCleanupMigrationGate(t *testing.T) {
 			f.replacementStatefulSet().Status.ObservedGeneration = 0
 		}, pending: true},
 		{name: "cross namespace consumer ready", modify: func(f *brokerCleanupFixture) { f.addMeshSync() }, pending: false},
+		{name: "combined native and custom consumer ignored", modify: func(f *brokerCleanupFixture) { f.addMeshSyncCombinedNativeAndCustom() }, pending: false},
 		{name: "same namespace consumer defaulted ready", modify: func(f *brokerCleanupFixture) { f.addMeshSyncSameNamespaceDefaulted() }, pending: false},
 		{name: "same namespace consumer defaulted pending rollout", modify: func(f *brokerCleanupFixture) { f.addMeshSyncSameNamespaceDefaulted().Status.UpdatedReplicas = 0 }, pending: true},
 		{name: "namespace-only consumer pending rollout", modify: func(f *brokerCleanupFixture) { f.addMeshSyncNamespaceOnly().Status.UpdatedReplicas = 0 }, pending: true},
@@ -882,11 +903,11 @@ func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
 	wantInternal := testNatsClusterIP + ":4222"
 
 	tests := []struct {
-		name         string
 		svcSpec      corev1.ServiceSpec
-		svcStatus    corev1.ServiceStatus
 		kubeConfig   *rest.Config
+		name         string
 		wantExternal string
+		svcStatus    corev1.ServiceStatus
 	}{
 		{
 			name: "ClusterIP with nil KubeConfig",
