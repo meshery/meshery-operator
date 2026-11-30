@@ -6,6 +6,7 @@ import (
 
 	v1alpha1 "github.com/meshery/meshery-operator/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	types "k8s.io/apimachinery/pkg/types"
 	watch "k8s.io/apimachinery/pkg/watch"
 	rest "k8s.io/client-go/rest"
@@ -30,15 +31,21 @@ type MeshSyncInterface interface {
 
 // meshsync implements MeshSyncInterface
 type meshsync struct {
-	client rest.Interface
-	ns     string
+	client         rest.Interface
+	ns             string
+	parameterCodec runtime.ParameterCodec
 }
 
 // newMeshSyncs returns a MeshSyncs
 func newMeshSyncs(c *CoreClient, namespace string) *meshsync {
+	codec := c.parameterCodec
+	if codec == nil {
+		codec = ParameterCodec
+	}
 	return &meshsync{
-		client: c.RESTClient(),
-		ns:     namespace,
+		client:         c.RESTClient(),
+		ns:             namespace,
+		parameterCodec: codec,
 	}
 }
 
@@ -49,7 +56,7 @@ func (c *meshsync) Get(ctx context.Context, name string, opts metav1.GetOptions)
 		Namespace(c.ns).
 		Resource("meshsyncs").
 		Name(name).
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, c.parameterCodec).
 		Do(ctx).
 		Into(result)
 	return
@@ -65,7 +72,7 @@ func (c *meshsync) List(ctx context.Context, opts metav1.ListOptions) (result *v
 	err = c.client.Get().
 		Namespace(c.ns).
 		Resource("meshsyncs").
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, c.parameterCodec).
 		Timeout(timeout).
 		Do(ctx).
 		Into(result)
@@ -82,7 +89,7 @@ func (c *meshsync) Watch(ctx context.Context, opts metav1.ListOptions) (watch.In
 	return c.client.Get().
 		Namespace(c.ns).
 		Resource("meshsyncs").
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, c.parameterCodec).
 		Timeout(timeout).
 		Watch(ctx)
 }
@@ -93,7 +100,7 @@ func (c *meshsync) Create(ctx context.Context, meshsync *v1alpha1.MeshSync, opts
 	err = c.client.Post().
 		Namespace(c.ns).
 		Resource("meshsyncs").
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, c.parameterCodec).
 		Body(meshsync).
 		Do(ctx).
 		Into(result)
@@ -107,7 +114,7 @@ func (c *meshsync) Update(ctx context.Context, meshsync *v1alpha1.MeshSync, opts
 		Namespace(c.ns).
 		Resource("meshsyncs").
 		Name(meshsync.Name).
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, c.parameterCodec).
 		Body(meshsync).
 		Do(ctx).
 		Into(result)
@@ -133,7 +140,7 @@ func (c *meshsync) Patch(ctx context.Context, name string, pt types.PatchType, d
 		Resource("meshsyncs").
 		Name(name).
 		SubResource(subresources...).
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, c.parameterCodec).
 		Body(data).
 		Do(ctx).
 		Into(result)

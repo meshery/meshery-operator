@@ -1,12 +1,15 @@
 package v1alpha1
 
 import (
+	"sync"
+
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 )
 
 var (
 	ParameterCodec runtime.ParameterCodec
+	codecOnce      sync.Once
 )
 
 type CoreInterface interface {
@@ -16,13 +19,19 @@ type CoreInterface interface {
 }
 
 type CoreClient struct {
-	restClient rest.Interface
+	restClient     rest.Interface
+	parameterCodec runtime.ParameterCodec
 }
 
 func New(c rest.Interface, codec runtime.ParameterCodec) *CoreClient {
-	ParameterCodec = codec
+	codecOnce.Do(func() {
+		if ParameterCodec == nil {
+			ParameterCodec = codec
+		}
+	})
 	return &CoreClient{
-		restClient: c,
+		restClient:     c,
+		parameterCodec: codec,
 	}
 }
 
