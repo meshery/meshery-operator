@@ -26,7 +26,7 @@ import (
 
 /*
 Here we do not want test CURD of kubernetes service, we want to confirm that:
-* our CRDs resouces group version could be support by specific kubernetes server
+* our CRDs resources group version could be support by specific kubernetes server
 * the specific value of the CRDs field can be workwell without pruning by the api-server to etcd
 */
 var _ = Describe("The test case for the meshsync CRDs", func() {
@@ -103,7 +103,7 @@ var _ = Describe("The test case for the meshsync CRDs", func() {
 
 	Context("The CURD case for the meshsync CRDs", func() {
 
-		It("The meshsync CRDs create acticity should be succeed", func() {
+		It("The meshsync CRDs create activity should be succeed", func() {
 			By("Create the meshsync CRDs")
 			err := fakeClient.Create(ctx, meshSync)
 			Expect(err).NotTo(HaveOccurred())

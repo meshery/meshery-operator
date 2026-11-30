@@ -32,7 +32,7 @@ const (
 	testBrokerName   = "meshery-broker"
 )
 
-var _ = Describe("Broker funtions test cases", func() {
+var _ = Describe("Broker functions test cases", func() {
 
 	var (
 		ctx context.Context
