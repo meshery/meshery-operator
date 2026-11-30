@@ -18,6 +18,8 @@ package controllers
 
 import (
 	"context"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -413,6 +415,13 @@ func (r *MeshSyncReconciler) updateStatusCondition(ctx context.Context, meshsync
 // it preserves namespace-only references by deriving the endpoint directly from
 // the namespace's client Service.
 func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) error {
+	if baseResource.Spec.Broker.Custom.URL != "" {
+		// Custom broker URLs may contain userinfo credentials; sanitize to keep
+		// the status field credential-free.
+		baseResource.Status.PublishingTo = sanitizePublishingURL(baseResource.Spec.Broker.Custom.URL)
+		return nil
+	}
+
 	nullNativeResource := mesheryv1alpha1.NativeMeshsyncBroker{}
 	if baseResource.Spec.Broker.Native != nullNativeResource {
 		brokerNamespace := baseResource.Spec.Broker.Native.Namespace
@@ -438,9 +447,6 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 		// token auth) reaches the MeshSync pod via a secretKeyRef and $(VAR)
 		// expansion, never through this broadly-readable field.
 		baseResource.Status.PublishingTo = natsURL(brokerresource.Status.Endpoint.Internal)
-	} else if baseResource.Spec.Broker.Custom.URL != "" {
-		// Add handler for custom broker config
-		baseResource.Status.PublishingTo = baseResource.Spec.Broker.Custom.URL
 	}
 
 	return nil
@@ -453,7 +459,7 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 // MeshSync's namespace, or "" when the broker runs without token auth (or a
 // custom broker URL is configured).
 func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mesheryv1alpha1.MeshSync) (string, error) {
-	if m.Spec.Broker.Native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
+	if m.Spec.Broker.Custom.URL != "" || m.Spec.Broker.Native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
 		return "", nil
 	}
 	brokerNamespace := m.Spec.Broker.Native.Namespace
@@ -495,6 +501,26 @@ func natsURL(hostPort string) string {
 		return ""
 	}
 	return "nats://" + hostPort
+}
+
+// sanitizePublishingURL strips userinfo credentials (username, password, token)
+// from an endpoint URL so that status fields stay strictly credential-free.
+// Fails closed by returning an empty string if the URL cannot be safely parsed.
+func sanitizePublishingURL(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	normalized := rawURL
+	if !strings.Contains(rawURL, "://") {
+		normalized = "nats://" + rawURL
+	}
+	u, err := url.Parse(normalized)
+	if err == nil && u.Host != "" {
+		u.User = nil
+		return u.String()
+	}
+	// Fail closed if parsing fails or no valid host was extracted
+	return ""
 }
 
 // reconcileMeshsync drives the MeshSync Deployment to its desired state with a

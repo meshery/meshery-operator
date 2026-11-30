@@ -48,11 +48,12 @@ const testObjName = "test"
 // release in both the registry's bare form and the v-prefixed form users copy
 // off a GitHub release, and a commit-sha tag.
 const (
-	tagStableLatest = "stable-latest"
-	tagEdgeLatest   = "edge-latest"
-	tagPinned       = "1.0.2"
-	tagPinnedV      = "v1.0.2"
-	tagSha          = "abc1234"
+	tagStableLatest  = "stable-latest"
+	tagEdgeLatest    = "edge-latest"
+	tagPinned        = "1.0.2"
+	tagPinnedV       = "v1.0.2"
+	tagSha           = "abc1234"
+	errNotDeployment = "GetServerObject did not return a *appsv1.Deployment"
 )
 
 func TestGetObjects(t *testing.T) {
@@ -288,7 +289,7 @@ func TestGetServerObjectStrategy(t *testing.T) {
 	}
 	dep, ok := GetServerObject(m, "").(*appsv1.Deployment)
 	if !ok {
-		t.Fatal("GetServerObject did not return a *appsv1.Deployment")
+		t.Fatal(errNotDeployment)
 	}
 
 	if dep.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType {
@@ -362,7 +363,7 @@ func builtMeshSyncContainer(t *testing.T, version string) corev1.Container {
 	}
 	dep, ok := GetServerObject(m, "").(*appsv1.Deployment)
 	if !ok {
-		t.Fatal("GetServerObject did not return a *appsv1.Deployment")
+		t.Fatal(errNotDeployment)
 	}
 	if len(dep.Spec.Template.Spec.Containers) == 0 {
 		t.Fatal("built Deployment has no containers")
@@ -627,5 +628,119 @@ func decodeRendered(t *testing.T, objects []*unstructured.Unstructured, kind, na
 	}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(found.Object, out); err != nil {
 		t.Fatal(err)
+	}
+}
+
+//nolint:gosec // G101: fixture URLs with placeholder userinfo, not credentials
+func TestResolveBrokerURL(t *testing.T) {
+	const (
+		specURL   = "nats://user:pass@custom-broker.corp:4222"
+		statusURL = "nats://custom-broker.corp:4222"
+	)
+
+	t.Run("NilMeshSync", func(t *testing.T) {
+		if got := resolveBrokerURL(nil); got != "" {
+			t.Errorf("resolveBrokerURL(nil) = %q, want empty", got)
+		}
+	})
+
+	t.Run("CustomBrokerURLTakesPrecedenceOverStatus", func(t *testing.T) {
+		m := &mesheryv1alpha1.MeshSync{
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Custom: mesheryv1alpha1.CustomMeshsyncBroker{
+						URL: specURL,
+					},
+				},
+			},
+			Status: mesheryv1alpha1.MeshSyncStatus{
+				PublishingTo: statusURL,
+			},
+		}
+		if got := resolveBrokerURL(m); got != specURL {
+			t.Errorf("resolveBrokerURL = %q, want spec URL %q", got, specURL)
+		}
+	})
+
+	t.Run("CombinedNativeAndCustomBrokerURLPrioritizesCustom", func(t *testing.T) {
+		m := &mesheryv1alpha1.MeshSync{
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Native: mesheryv1alpha1.NativeMeshsyncBroker{
+						Name:      "meshery-broker",
+						Namespace: "meshery",
+					},
+					Custom: mesheryv1alpha1.CustomMeshsyncBroker{
+						URL: specURL,
+					},
+				},
+			},
+			Status: mesheryv1alpha1.MeshSyncStatus{
+				PublishingTo: statusURL,
+			},
+		}
+		if got := resolveBrokerURL(m); got != specURL {
+			t.Errorf("resolveBrokerURL = %q, want spec URL %q", got, specURL)
+		}
+	})
+
+	t.Run("StatusURLUsedWhenCustomBrokerURLEmpty", func(t *testing.T) {
+		m := &mesheryv1alpha1.MeshSync{
+			Status: mesheryv1alpha1.MeshSyncStatus{
+				PublishingTo: statusURL,
+			},
+		}
+		if got := resolveBrokerURL(m); got != statusURL {
+			t.Errorf("resolveBrokerURL = %q, want status URL %q", got, statusURL)
+		}
+	})
+}
+
+//nolint:gosec // G101: fixture URLs with placeholder userinfo, not credentials
+func TestGetServerObjectCustomBrokerURL(t *testing.T) {
+	const (
+		endpointWithUserinfo = "nats://user:pass@custom-nats.corp.internal:4222"
+		sanitizedURL         = "nats://custom-nats.corp.internal:4222"
+	)
+
+	m := &mesheryv1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testObjName, Namespace: testObjName},
+		Spec: mesheryv1alpha1.MeshSyncSpec{
+			Broker: mesheryv1alpha1.MeshsyncBroker{
+				Custom: mesheryv1alpha1.CustomMeshsyncBroker{
+					URL: endpointWithUserinfo,
+				},
+			},
+		},
+		Status: mesheryv1alpha1.MeshSyncStatus{
+			PublishingTo: sanitizedURL,
+		},
+	}
+
+	dep, ok := GetServerObject(m, "").(*appsv1.Deployment)
+	if !ok {
+		t.Fatal(errNotDeployment)
+	}
+
+	if len(dep.Spec.Template.Spec.Containers) == 0 {
+		t.Fatal("Deployment has no containers")
+	}
+
+	container := dep.Spec.Template.Spec.Containers[0]
+	var foundBrokerURL bool
+	for _, env := range container.Env {
+		if env.Name == natsTokenEnv {
+			t.Errorf("unexpected NATS_TOKEN env var present for custom broker: %+v", env)
+		}
+		if env.Name == brokerURLEnv {
+			foundBrokerURL = true
+			if env.Value != endpointWithUserinfo {
+				t.Errorf("BROKER_URL = %q, want authenticated %q", env.Value, endpointWithUserinfo)
+			}
+		}
+	}
+
+	if !foundBrokerURL {
+		t.Errorf("BROKER_URL env var not found in container")
 	}
 }

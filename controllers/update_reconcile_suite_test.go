@@ -715,4 +715,60 @@ var _ = Describe("Broker upgrade cleanup", func() {
 		Expect(brokerEnvMatches(*want, stored.Spec.Template.Spec.Containers)).To(BeFalse())
 	})
 
+	//nolint:gosec // G101: fixture URLs test userinfo sanitization, not credentials
+	It("sanitizes userinfo credentials in status.publishingTo while keeping authenticated BROKER_URL on deployment", func() {
+		ctx := context.Background()
+		namespace := fmt.Sprintf("meshsync-sanitize-%d", GinkgoRandomSeed())
+		name := "meshsync-custom-userinfo"
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+
+		const (
+			rawURLWithUserinfo   = "nats://user:pass@external-nats.corp.example.com:4222"
+			expectedSanitizedURL = "nats://external-nats.corp.example.com:4222"
+		)
+
+		meshsync := &mesheryv1alpha1.MeshSync{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: testAPIVersion,
+				Kind:       testMeshSyncKind,
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: namespace,
+			},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Custom: mesheryv1alpha1.CustomMeshsyncBroker{
+						URL: rawURLWithUserinfo,
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
+
+		meshsyncKey := types.NamespacedName{Name: name, Namespace: namespace}
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.MeshSync{}
+			g.Expect(k8sClient.Get(ctx, meshsyncKey, current)).To(Succeed())
+			g.Expect(current.Status.PublishingTo).To(Equal(expectedSanitizedURL),
+				"status.publishingTo must be stripped of userinfo credentials")
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		deploymentKey := types.NamespacedName{Name: name, Namespace: namespace}
+		Eventually(func(g Gomega) {
+			deployment := &appsv1.Deployment{}
+			g.Expect(k8sClient.Get(ctx, deploymentKey, deployment)).To(Succeed())
+			g.Expect(deployment.Spec.Template.Spec.Containers).ToNot(BeEmpty())
+			var foundBrokerURL bool
+			for _, env := range deployment.Spec.Template.Spec.Containers[0].Env {
+				if env.Name == testBrokerURLEnv {
+					foundBrokerURL = true
+					g.Expect(env.Value).To(Equal(rawURLWithUserinfo),
+						"Deployment container BROKER_URL env must retain authenticated URL")
+				}
+			}
+			g.Expect(foundBrokerURL).To(BeTrue())
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+	})
 })
