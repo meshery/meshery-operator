@@ -85,3 +85,78 @@ func TestParameterCodecFallback(t *testing.T) {
 		t.Fatalf("m.parameterCodec = %v, want fallback ParameterCodec %v", m.parameterCodec, ParameterCodec)
 	}
 }
+
+func resetParameterCodecForTest(t *testing.T) {
+	t.Helper()
+	codecMu.Lock()
+	prev := ParameterCodec
+	ParameterCodec = nil
+	codecMu.Unlock()
+	t.Cleanup(func() {
+		codecMu.Lock()
+		ParameterCodec = prev
+		codecMu.Unlock()
+	})
+}
+
+func TestParameterCodecNilFirstFallback(t *testing.T) {
+	resetParameterCodecForTest(t)
+
+	fakeClient := &fake.RESTClient{}
+	cNil := New(fakeClient, nil)
+
+	codecMu.RLock()
+	gotAfterNil := ParameterCodec
+	codecMu.RUnlock()
+	if gotAfterNil != nil {
+		t.Fatalf("ParameterCodec after nil New = %v, want nil", gotAfterNil)
+	}
+
+	codec := runtime.NewParameterCodec(runtime.NewScheme())
+	New(fakeClient, codec)
+
+	codecMu.RLock()
+	gotAfterValid := ParameterCodec
+	codecMu.RUnlock()
+	if gotAfterValid != codec {
+		t.Fatalf("ParameterCodec after valid New = %v, want %v", gotAfterValid, codec)
+	}
+
+	b := cNil.Brokers("test").(*broker)
+	m := cNil.MeshSyncs("test").(*meshsync)
+	if b.parameterCodec != codec {
+		t.Fatalf("b.parameterCodec = %v, want %v", b.parameterCodec, codec)
+	}
+	if m.parameterCodec != codec {
+		t.Fatalf("m.parameterCodec = %v, want %v", m.parameterCodec, codec)
+	}
+}
+
+func TestParameterCodecFallbackConcurrent(t *testing.T) {
+	resetParameterCodecForTest(t)
+
+	scheme := runtime.NewScheme()
+	fakeClient := &fake.RESTClient{}
+	fallbackClient := &CoreClient{restClient: fakeClient}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				_ = New(fakeClient, runtime.NewParameterCodec(scheme))
+			}
+		}()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				_ = fallbackClient.Brokers("default")
+				_ = fallbackClient.MeshSyncs("default")
+			}
+		}()
+	}
+	wg.Wait()
+}

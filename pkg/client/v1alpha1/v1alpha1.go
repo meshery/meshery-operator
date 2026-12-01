@@ -9,7 +9,7 @@ import (
 
 var (
 	ParameterCodec runtime.ParameterCodec
-	codecOnce      sync.Once
+	codecMu        sync.RWMutex
 )
 
 type CoreInterface interface {
@@ -24,15 +24,26 @@ type CoreClient struct {
 }
 
 func New(c rest.Interface, codec runtime.ParameterCodec) *CoreClient {
-	codecOnce.Do(func() {
+	if codec != nil {
+		codecMu.Lock()
 		if ParameterCodec == nil {
 			ParameterCodec = codec
 		}
-	})
+		codecMu.Unlock()
+	}
 	return &CoreClient{
 		restClient:     c,
 		parameterCodec: codec,
 	}
+}
+
+func (c *CoreClient) resolveParameterCodec() runtime.ParameterCodec {
+	if c.parameterCodec != nil {
+		return c.parameterCodec
+	}
+	codecMu.RLock()
+	defer codecMu.RUnlock()
+	return ParameterCodec
 }
 
 func (c *CoreClient) Brokers(namespace string) BrokerInterface {

@@ -32,20 +32,16 @@ type MeshSyncInterface interface {
 // meshsync implements MeshSyncInterface
 type meshsync struct {
 	client         rest.Interface
-	ns             string
 	parameterCodec runtime.ParameterCodec
+	ns             string
 }
 
 // newMeshSyncs returns a MeshSyncs
 func newMeshSyncs(c *CoreClient, namespace string) *meshsync {
-	codec := c.parameterCodec
-	if codec == nil {
-		codec = ParameterCodec
-	}
 	return &meshsync{
 		client:         c.RESTClient(),
+		parameterCodec: c.resolveParameterCodec(),
 		ns:             namespace,
-		parameterCodec: codec,
 	}
 }
 

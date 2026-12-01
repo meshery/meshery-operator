@@ -32,20 +32,16 @@ type BrokerInterface interface {
 // broker implements BrokerInterface
 type broker struct {
 	client         rest.Interface
-	ns             string
 	parameterCodec runtime.ParameterCodec
+	ns             string
 }
 
 // newBrokers returns a Brokers
 func newBrokers(c *CoreClient, namespace string) *broker {
-	codec := c.parameterCodec
-	if codec == nil {
-		codec = ParameterCodec
-	}
 	return &broker{
 		client:         c.RESTClient(),
+		parameterCodec: c.resolveParameterCodec(),
 		ns:             namespace,
-		parameterCodec: codec,
 	}
 }
 
