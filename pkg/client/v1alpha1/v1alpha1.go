@@ -37,9 +37,9 @@ func New(c rest.Interface, codec runtime.ParameterCodec) *CoreClient {
 	}
 }
 
-func (c *CoreClient) resolveParameterCodec() runtime.ParameterCodec {
-	if c.parameterCodec != nil {
-		return c.parameterCodec
+func resolveParameterCodec(codec runtime.ParameterCodec) runtime.ParameterCodec {
+	if codec != nil {
+		return codec
 	}
 	codecMu.RLock()
 	defer codecMu.RUnlock()

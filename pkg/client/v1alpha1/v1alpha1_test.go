@@ -1,10 +1,14 @@
 package v1alpha1
 
 import (
+	"context"
+	"net/http"
 	"sync"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/client-go/rest/fake"
 )
 
@@ -78,11 +82,11 @@ func TestParameterCodecFallback(t *testing.T) {
 	b := fallbackClient.Brokers("test").(*broker)
 	m := fallbackClient.MeshSyncs("test").(*meshsync)
 
-	if b.parameterCodec != ParameterCodec {
-		t.Fatalf("b.parameterCodec = %v, want fallback ParameterCodec %v", b.parameterCodec, ParameterCodec)
+	if got := resolveParameterCodec(b.parameterCodec); got != ParameterCodec {
+		t.Fatalf("resolveParameterCodec(b.parameterCodec) = %v, want fallback ParameterCodec %v", got, ParameterCodec)
 	}
-	if m.parameterCodec != ParameterCodec {
-		t.Fatalf("m.parameterCodec = %v, want fallback ParameterCodec %v", m.parameterCodec, ParameterCodec)
+	if got := resolveParameterCodec(m.parameterCodec); got != ParameterCodec {
+		t.Fatalf("resolveParameterCodec(m.parameterCodec) = %v, want fallback ParameterCodec %v", got, ParameterCodec)
 	}
 }
 
@@ -102,8 +106,21 @@ func resetParameterCodecForTest(t *testing.T) {
 func TestParameterCodecNilFirstFallback(t *testing.T) {
 	resetParameterCodecForTest(t)
 
-	fakeClient := &fake.RESTClient{}
+	scheme := runtime.NewScheme()
+	fakeClient := &fake.RESTClient{
+		NegotiatedSerializer: serializer.NewCodecFactory(scheme).WithoutConversion(),
+		Client: fake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       http.NoBody,
+			}, nil
+		}),
+	}
+
 	cNil := New(fakeClient, nil)
+	b := cNil.Brokers("test")
+	m := cNil.MeshSyncs("test")
 
 	codecMu.RLock()
 	gotAfterNil := ParameterCodec
@@ -112,7 +129,7 @@ func TestParameterCodecNilFirstFallback(t *testing.T) {
 		t.Fatalf("ParameterCodec after nil New = %v, want nil", gotAfterNil)
 	}
 
-	codec := runtime.NewParameterCodec(runtime.NewScheme())
+	codec := runtime.NewParameterCodec(scheme)
 	New(fakeClient, codec)
 
 	codecMu.RLock()
@@ -122,14 +139,16 @@ func TestParameterCodecNilFirstFallback(t *testing.T) {
 		t.Fatalf("ParameterCodec after valid New = %v, want %v", gotAfterValid, codec)
 	}
 
-	b := cNil.Brokers("test").(*broker)
-	m := cNil.MeshSyncs("test").(*meshsync)
-	if b.parameterCodec != codec {
-		t.Fatalf("b.parameterCodec = %v, want %v", b.parameterCodec, codec)
+	if got := resolveParameterCodec(b.(*broker).parameterCodec); got != codec {
+		t.Fatalf("resolveParameterCodec(b.parameterCodec) = %v, want %v", got, codec)
 	}
-	if m.parameterCodec != codec {
-		t.Fatalf("m.parameterCodec = %v, want %v", m.parameterCodec, codec)
+	if got := resolveParameterCodec(m.(*meshsync).parameterCodec); got != codec {
+		t.Fatalf("resolveParameterCodec(m.parameterCodec) = %v, want %v", got, codec)
 	}
+
+	// Verify request execution resolves the fallback codec at call time without panicking.
+	_, _ = b.Get(context.Background(), "test-broker", metav1.GetOptions{})
+	_, _ = m.Get(context.Background(), "test-meshsync", metav1.GetOptions{})
 }
 
 func TestParameterCodecFallbackConcurrent(t *testing.T) {
@@ -153,8 +172,10 @@ func TestParameterCodecFallbackConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				_ = fallbackClient.Brokers("default")
-				_ = fallbackClient.MeshSyncs("default")
+				b := fallbackClient.Brokers("default").(*broker)
+				m := fallbackClient.MeshSyncs("default").(*meshsync)
+				_ = resolveParameterCodec(b.parameterCodec)
+				_ = resolveParameterCodec(m.parameterCodec)
 			}
 		}()
 	}

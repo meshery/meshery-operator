@@ -40,7 +40,7 @@ type meshsync struct {
 func newMeshSyncs(c *CoreClient, namespace string) *meshsync {
 	return &meshsync{
 		client:         c.RESTClient(),
-		parameterCodec: c.resolveParameterCodec(),
+		parameterCodec: c.parameterCodec,
 		ns:             namespace,
 	}
 }
@@ -52,7 +52,7 @@ func (c *meshsync) Get(ctx context.Context, name string, opts metav1.GetOptions)
 		Namespace(c.ns).
 		Resource("meshsyncs").
 		Name(name).
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Do(ctx).
 		Into(result)
 	return
@@ -68,7 +68,7 @@ func (c *meshsync) List(ctx context.Context, opts metav1.ListOptions) (result *v
 	err = c.client.Get().
 		Namespace(c.ns).
 		Resource("meshsyncs").
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Timeout(timeout).
 		Do(ctx).
 		Into(result)
@@ -85,7 +85,7 @@ func (c *meshsync) Watch(ctx context.Context, opts metav1.ListOptions) (watch.In
 	return c.client.Get().
 		Namespace(c.ns).
 		Resource("meshsyncs").
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Timeout(timeout).
 		Watch(ctx)
 }
@@ -96,7 +96,7 @@ func (c *meshsync) Create(ctx context.Context, meshsync *v1alpha1.MeshSync, opts
 	err = c.client.Post().
 		Namespace(c.ns).
 		Resource("meshsyncs").
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(meshsync).
 		Do(ctx).
 		Into(result)
@@ -110,7 +110,7 @@ func (c *meshsync) Update(ctx context.Context, meshsync *v1alpha1.MeshSync, opts
 		Namespace(c.ns).
 		Resource("meshsyncs").
 		Name(meshsync.Name).
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(meshsync).
 		Do(ctx).
 		Into(result)
@@ -136,7 +136,7 @@ func (c *meshsync) Patch(ctx context.Context, name string, pt types.PatchType, d
 		Resource("meshsyncs").
 		Name(name).
 		SubResource(subresources...).
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(data).
 		Do(ctx).
 		Into(result)

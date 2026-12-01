@@ -40,7 +40,7 @@ type broker struct {
 func newBrokers(c *CoreClient, namespace string) *broker {
 	return &broker{
 		client:         c.RESTClient(),
-		parameterCodec: c.resolveParameterCodec(),
+		parameterCodec: c.parameterCodec,
 		ns:             namespace,
 	}
 }
@@ -52,7 +52,7 @@ func (c *broker) Get(ctx context.Context, name string, opts metav1.GetOptions) (
 		Namespace(c.ns).
 		Resource("brokers").
 		Name(name).
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Do(ctx).
 		Into(result)
 	return
@@ -68,7 +68,7 @@ func (c *broker) List(ctx context.Context, opts metav1.ListOptions) (result *v1a
 	err = c.client.Get().
 		Namespace(c.ns).
 		Resource("brokers").
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Timeout(timeout).
 		Do(ctx).
 		Into(result)
@@ -85,7 +85,7 @@ func (c *broker) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Inte
 	return c.client.Get().
 		Namespace(c.ns).
 		Resource("brokers").
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Timeout(timeout).
 		Watch(ctx)
 }
@@ -96,7 +96,7 @@ func (c *broker) Create(ctx context.Context, broker *v1alpha1.Broker, opts metav
 	err = c.client.Post().
 		Namespace(c.ns).
 		Resource("brokers").
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(broker).
 		Do(ctx).
 		Into(result)
@@ -110,7 +110,7 @@ func (c *broker) Update(ctx context.Context, broker *v1alpha1.Broker, opts metav
 		Namespace(c.ns).
 		Resource("brokers").
 		Name(broker.Name).
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(broker).
 		Do(ctx).
 		Into(result)
@@ -136,7 +136,7 @@ func (c *broker) Patch(ctx context.Context, name string, pt types.PatchType, dat
 		Resource("brokers").
 		Name(name).
 		SubResource(subresources...).
-		VersionedParams(&opts, c.parameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(data).
 		Do(ctx).
 		Into(result)
