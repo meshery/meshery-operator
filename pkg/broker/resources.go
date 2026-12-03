@@ -31,7 +31,15 @@ const (
 	// therefore the fixed name of the NATS client Service, headless Service, and
 	// StatefulSet. The operator reads the client Service / StatefulSet by this
 	// name regardless of the Broker CR's name.
-	natsServiceName = "meshery-nats"
+	natsServiceName         = "meshery-nats"
+	natsHeadlessServiceName = natsServiceName + "-headless"
+	natsConfigName          = natsServiceName + "-config"
+	natsConfigFile          = "nats.conf"
+	natsClusterPortName     = "cluster"
+	natsClusterPort         = 6222
+	natsRouteUser           = "meshery-route"
+	natsRouteAuthEnv        = "NATS_ROUTE_PASSWORD"
+	natsRouteURLsEnv        = "NATS_ROUTE_URLS"
 
 	// clientPortName is the conventional NATS client port name; endpoint
 	// derivation also recognises the chart's "nats" port name and port 4222.
@@ -53,6 +61,9 @@ const (
 	// the $NATS_TOKEN env var. The operator generates it at runtime; it is never
 	// committed to source (replacing the old committed account JWT).
 	AuthSecretName = "meshery-nats-auth" //nolint:gosec // G101: the Secret object's name, not a credential
+
+	// RouteAuthSecretName is the broker-only Secret for NATS cluster routes.
+	RouteAuthSecretName = "meshery-nats-route-auth" //nolint:gosec // G101: the Secret object's name, not a credential
 )
 
 var (

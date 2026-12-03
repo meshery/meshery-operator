@@ -368,13 +368,23 @@ func (r *BrokerReconciler) reconcileBroker(ctx context.Context, baseResource *me
 	return nil
 }
 
-// ensureAuthSecret creates the meshery-nats-auth Secret with a new token when it
-// is missing, and keeps an existing token so it stays stable. An existing Secret
-// whose token is empty is repaired in place: the NATS container reads the token
-// through a non-optional secretKeyRef, so a missing token keeps the pod in
-// CreateContainerConfigError and the Broker never becomes Ready.
+// ensureAuthSecret prepares the client token and, for clustered brokers, a
+// separate route password before applying the StatefulSet. The route Secret is
+// retained across scale-downs so scaling back up reuses it.
 func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
-	key := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: baseResource.Namespace}
+	if err := r.ensureBrokerSecret(ctx, baseResource, brokerpackage.AuthSecretName); err != nil {
+		return err
+	}
+	if baseResource.Spec.Size > 1 {
+		return r.ensureBrokerSecret(ctx, baseResource, brokerpackage.RouteAuthSecretName)
+	}
+	return nil
+}
+
+// ensureBrokerSecret generates a credential once and repairs missing or empty
+// keys. The NATS container references the key through a non-optional selector.
+func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, name string) error {
+	key := types.NamespacedName{Name: name, Namespace: baseResource.Namespace}
 	existing := &corev1.Secret{}
 	err := r.Get(ctx, key, existing)
 	if err == nil {
@@ -404,6 +414,7 @@ func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *m
 		return ErrCreateBroker(err)
 	}
 	secret := brokerpackage.BuildAuthSecret(baseResource.Namespace, token)
+	secret.Name = name
 	if err := ctrl.SetControllerReference(baseResource, secret, r.Scheme); err != nil {
 		return ErrReconcileBroker(err)
 	}
