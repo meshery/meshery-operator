@@ -110,6 +110,15 @@ func TestGetObjectsClusteredBroker(t *testing.T) {
 	m.Namespace = "broker-test"
 	objects := GetObjects(m)
 
+	config, headless := clusteredBrokerConfigAndService(t, objects)
+	parsed := parseRenderedClusterConfig(t, config)
+	assertClusterConfig(t, parsed)
+	assertClusterResources(t, objects, headless, m)
+}
+
+func clusteredBrokerConfigAndService(t *testing.T, objects []Object) (string, *corev1.Service) {
+	t.Helper()
+
 	var headless *corev1.Service
 	var config string
 	for _, obj := range objects {
@@ -124,23 +133,39 @@ func TestGetObjectsClusteredBroker(t *testing.T) {
 			}
 		}
 	}
+	if config == "" || headless == nil {
+		t.Fatal("missing NATS config or headless Service")
+	}
+	return config, headless
+}
+
+type renderedClusterConfig struct {
+	ServerName    string `json:"server_name"`
+	Authorization struct{ Token string }
+	Cluster       struct {
+		Routes      []string
+		Name        string
+		Port        int32
+		NoAdvertise bool `json:"no_advertise"`
+	}
+}
+
+func parseRenderedClusterConfig(t *testing.T, config string) renderedClusterConfig {
+	t.Helper()
 
 	// The chart's NATS variables remain unquoted until nats-server expands them.
 	// Replace them only for decoding the rendered object in this test.
-	var parsed struct {
-		ServerName    string `json:"server_name"`
-		Authorization struct{ Token string }
-		Cluster       struct {
-			Name        string
-			Port        int32
-			NoAdvertise bool `json:"no_advertise"`
-			Routes      []string
-		}
-	}
+	var parsed renderedClusterConfig
 	jsonConfig := strings.NewReplacer("$SERVER_NAME", `"$SERVER_NAME"`, "$NATS_TOKEN", `"$NATS_TOKEN"`).Replace(config)
 	if err := json.Unmarshal([]byte(jsonConfig), &parsed); err != nil {
 		t.Fatalf("decode rendered nats.conf: %v", err)
 	}
+	return parsed
+}
+
+func assertClusterConfig(t *testing.T, parsed renderedClusterConfig) {
+	t.Helper()
+
 	if parsed.ServerName != "$SERVER_NAME" || parsed.Authorization.Token != "$NATS_TOKEN" {
 		t.Fatal("rendered nats.conf must preserve the chart's server identity and token configuration")
 	}
@@ -155,10 +180,14 @@ func TestGetObjectsClusteredBroker(t *testing.T) {
 	if !slices.Equal(parsed.Cluster.Routes, wantRoutes) {
 		t.Errorf("routes = %v, want %v", parsed.Cluster.Routes, wantRoutes)
 	}
+}
+
+func assertClusterResources(t *testing.T, objects []Object, headless *corev1.Service, m *mesheryv1alpha1.Broker) {
+	t.Helper()
 
 	sts, clientService := findStatefulSetAndClientService(objects)
-	if sts == nil || clientService == nil || headless == nil {
-		t.Fatal("missing StatefulSet, client Service, or headless Service")
+	if sts == nil || clientService == nil {
+		t.Fatal("missing StatefulSet or client Service")
 	}
 	if sts.Spec.ServiceName != headless.Name || headless.Spec.ClusterIP != corev1.ClusterIPNone || !headless.Spec.PublishNotReadyAddresses {
 		t.Error("the StatefulSet must use headless DNS with pod addresses published during startup")
