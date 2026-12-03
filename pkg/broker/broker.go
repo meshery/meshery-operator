@@ -61,7 +61,7 @@ func overlayBrokerSpec(obj Object, m *mesheryv1alpha1.Broker) {
 	switch o := obj.(type) {
 	case *corev1.ConfigMap:
 		if o.Name == natsConfigName && replicas > 1 {
-			o.Data[natsConfigFile] = withClusterConfig(o.Data[natsConfigFile], replicas)
+			o.Data[natsConfigFile] = withClusterConfig(o.Data[natsConfigFile])
 		}
 	case *v1.StatefulSet:
 		if o.Name != natsServiceName {
@@ -81,6 +81,7 @@ func overlayBrokerSpec(obj Object, m *mesheryv1alpha1.Broker) {
 				container.ImagePullPolicy = utils.PullPolicyFor(tag)
 			}
 			if replicas > 1 {
+				container.Env = append(container.Env, clusterRouteEnv(replicas)...)
 				container.Ports = append(container.Ports, corev1.ContainerPort{
 					Name:          natsClusterPortName,
 					ContainerPort: natsClusterPort,
@@ -105,25 +106,47 @@ func overlayBrokerSpec(obj Object, m *mesheryv1alpha1.Broker) {
 	}
 }
 
-func withClusterConfig(config string, replicas int32) string {
-	routes := make([]string, replicas)
-	for ordinal := range routes {
-		routes[ordinal] = fmt.Sprintf(`"nats://%s-%d.%s:%d"`, natsServiceName, ordinal, natsHeadlessServiceName, natsClusterPort)
-	}
-
+func withClusterConfig(config string) string {
 	// The chart renders a JSON-style object with unquoted NATS variables.
-	// Keep its existing settings and append the cluster block inside that object.
+	// The route credentials and URLs are expanded by NATS from the pod's
+	// environment, so the ConfigMap never contains a password.
+	base := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(config), "}"))
 	return fmt.Sprintf(`%s,
   "cluster": {
     "name": %q,
     "port": %d,
     "no_advertise": true,
-    "routes": [
-      %s
-    ]
+    "authorization": {
+      "user": %q,
+      "password": $%s
+    },
+    "routes": $%s
   }
 }
-`, strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(config), "}")), natsServiceName, natsClusterPort, strings.Join(routes, ",\n      "))
+`, base, natsServiceName, natsClusterPort, natsRouteUser, natsRouteAuthEnv, natsRouteURLsEnv)
+}
+
+func clusterRouteEnv(replicas int32) []corev1.EnvVar {
+	routes := make([]string, replicas)
+	for ordinal := range routes {
+		routes[ordinal] = fmt.Sprintf(`"nats://%s:$(%s)@%s-%d.%s:%d"`,
+			natsRouteUser, natsRouteAuthEnv, natsServiceName, ordinal, natsHeadlessServiceName, natsClusterPort)
+	}
+
+	// Kubernetes expands references to earlier environment variables in Value.
+	// NATS then parses the resulting list as its cluster route URLs.
+	return []corev1.EnvVar{
+		{
+			Name: natsRouteAuthEnv,
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: RouteAuthSecretName},
+					Key:                  "token",
+				},
+			},
+		},
+		{Name: natsRouteURLsEnv, Value: "[" + strings.Join(routes, ",") + "]"},
+	}
 }
 
 // applyServiceSpec overlays the user-declared networking onto the NATS client

@@ -143,10 +143,11 @@ type renderedClusterConfig struct {
 	ServerName    string `json:"server_name"`
 	Authorization struct{ Token string }
 	Cluster       struct {
-		Routes      []string
-		Name        string
-		Port        int32
-		NoAdvertise bool `json:"no_advertise"`
+		Authorization struct{ User, Password string }
+		Routes        string
+		Name          string
+		Port          int32
+		NoAdvertise   bool `json:"no_advertise"`
 	}
 }
 
@@ -156,7 +157,12 @@ func parseRenderedClusterConfig(t *testing.T, config string) renderedClusterConf
 	// The chart's NATS variables remain unquoted until nats-server expands them.
 	// Replace them only for decoding the rendered object in this test.
 	var parsed renderedClusterConfig
-	jsonConfig := strings.NewReplacer("$SERVER_NAME", `"$SERVER_NAME"`, "$NATS_TOKEN", `"$NATS_TOKEN"`).Replace(config)
+	jsonConfig := strings.NewReplacer(
+		"$SERVER_NAME", `"$SERVER_NAME"`,
+		"$NATS_TOKEN", `"$NATS_TOKEN"`,
+		"$NATS_ROUTE_PASSWORD", `"$NATS_ROUTE_PASSWORD"`,
+		"$NATS_ROUTE_URLS", `"$NATS_ROUTE_URLS"`,
+	).Replace(config)
 	if err := json.Unmarshal([]byte(jsonConfig), &parsed); err != nil {
 		t.Fatalf("decode rendered nats.conf: %v", err)
 	}
@@ -172,13 +178,11 @@ func assertClusterConfig(t *testing.T, parsed renderedClusterConfig) {
 	if parsed.Cluster.Name != "meshery-nats" || parsed.Cluster.Port != 6222 || !parsed.Cluster.NoAdvertise {
 		t.Errorf("unexpected cluster settings: %+v", parsed.Cluster)
 	}
-	wantRoutes := []string{
-		"nats://meshery-nats-0.meshery-nats-headless:6222",
-		"nats://meshery-nats-1.meshery-nats-headless:6222",
-		"nats://meshery-nats-2.meshery-nats-headless:6222",
+	if parsed.Cluster.Authorization.User != "meshery-route" || parsed.Cluster.Authorization.Password != "$NATS_ROUTE_PASSWORD" {
+		t.Error("cluster authentication must use the route-only password variable")
 	}
-	if !slices.Equal(parsed.Cluster.Routes, wantRoutes) {
-		t.Errorf("routes = %v, want %v", parsed.Cluster.Routes, wantRoutes)
+	if parsed.Cluster.Routes != "$NATS_ROUTE_URLS" {
+		t.Error("cluster routes must be expanded from the pod environment")
 	}
 }
 
@@ -206,6 +210,40 @@ func assertClusterResources(t *testing.T, objects []Object, headless *corev1.Ser
 	container := natsContainer(t, m)
 	if !slices.Contains(container.Ports, corev1.ContainerPort{Name: "cluster", ContainerPort: 6222, Protocol: corev1.ProtocolTCP}) {
 		t.Errorf("NATS container ports = %v, want cluster port 6222", container.Ports)
+	}
+	assertClusterRouteEnv(t, container.Env)
+}
+
+func assertClusterRouteEnv(t *testing.T, env []corev1.EnvVar) {
+	t.Helper()
+
+	passwordIndex := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "NATS_ROUTE_PASSWORD" })
+	routesIndex := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "NATS_ROUTE_URLS" })
+	if passwordIndex < 0 || routesIndex <= passwordIndex {
+		t.Fatal("route password must be defined before the dependent route URLs")
+	}
+	wantPassword := corev1.EnvVar{
+		Name: "NATS_ROUTE_PASSWORD",
+		ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "meshery-nats-route-auth"},
+			Key:                  "token",
+		}},
+	}
+	if !reflect.DeepEqual(env[passwordIndex], wantPassword) {
+		t.Error("route password must come from the broker-only Secret")
+	}
+
+	var routes []string
+	if err := json.Unmarshal([]byte(env[routesIndex].Value), &routes); err != nil {
+		t.Fatalf("decode route URL template: %v", err)
+	}
+	wantRoutes := []string{
+		"nats://meshery-route:$(NATS_ROUTE_PASSWORD)@meshery-nats-0.meshery-nats-headless:6222",
+		"nats://meshery-route:$(NATS_ROUTE_PASSWORD)@meshery-nats-1.meshery-nats-headless:6222",
+		"nats://meshery-route:$(NATS_ROUTE_PASSWORD)@meshery-nats-2.meshery-nats-headless:6222",
+	}
+	if !slices.Equal(routes, wantRoutes) {
+		t.Errorf("routes = %v, want %v", routes, wantRoutes)
 	}
 }
 

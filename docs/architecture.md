@@ -267,8 +267,9 @@ one, the broker builder adds a NATS cluster configuration with a route for
 each StatefulSet pod through the headless Service. The route port (6222) is
 added to the NATS container and headless Service. Clients continue to use
 the normal client Service, and NATS does not advertise individual pod
-addresses to them. An omitted size or a size of one uses the base chart
-configuration.
+addresses to them. Routes require a password read from the broker-owned
+`meshery-nats-route-auth` Secret. MeshSync and Meshery Server use the separate
+client token. An omitted size or a size of one uses the base chart configuration.
 
 ## Typed client (`pkg/client/v1alpha1`)
 

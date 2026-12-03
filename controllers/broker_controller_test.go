@@ -866,6 +866,62 @@ func TestEnsureAuthSecret(t *testing.T) {
 	}
 }
 
+func TestEnsureBrokerRouteSecret(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
+		Name: testBrokerName, Namespace: testMesheryNamespace, UID: "broker-uid",
+	}}
+	clientKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: broker.Namespace}
+	routeKey := types.NamespacedName{Name: brokerpackage.RouteAuthSecretName, Namespace: broker.Namespace}
+	const clientToken = "t-client"
+	clientSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: clientKey.Name, Namespace: clientKey.Namespace},
+		Data:       map[string][]byte{authTokenKey: []byte(clientToken)},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, clientSecret).Build()
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		t.Fatal(err)
+	}
+	routeSecret := &corev1.Secret{}
+	if err := c.Get(ctx, routeKey, routeSecret); !apierrors.IsNotFound(err) {
+		t.Fatalf("standalone broker must have no route Secret, got %v", err)
+	}
+
+	broker.Spec.Size = 3
+	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, routeKey, routeSecret); err != nil {
+		t.Fatal(err)
+	}
+	routeToken := routeSecret.StringData[authTokenKey]
+	if routeToken == "" || routeToken == clientToken || !metav1.IsControlledBy(routeSecret, broker) {
+		t.Fatal("the broker must own a non-empty route credential separate from its client token")
+	}
+
+	// Simulate the API server storing StringData as Data.
+	routeSecret.Data = map[string][]byte{authTokenKey: []byte(routeToken)}
+	routeSecret.StringData = nil
+	if err := c.Update(ctx, routeSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, routeKey, routeSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, clientKey, clientSecret); err != nil {
+		t.Fatal(err)
+	}
+	if string(routeSecret.Data[authTokenKey]) != routeToken || string(clientSecret.Data[authTokenKey]) != clientToken {
+		t.Fatal("reconciling the broker must preserve both credentials")
+	}
+}
+
 func TestAPIServerHost(t *testing.T) {
 	tests := []struct {
 		name string
