@@ -17,6 +17,9 @@ limitations under the License.
 package broker
 
 import (
+	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +27,7 @@ import (
 	"github.com/meshery/meshery-operator/pkg/utils"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 func TestApplyServiceSpec(t *testing.T) {
@@ -98,6 +102,98 @@ func TestGetObjectsFromChart(t *testing.T) {
 	}
 	if clientSvc.Spec.Type != corev1.ServiceTypeClusterIP {
 		t.Errorf("client Service type = %q, want ClusterIP (from spec)", clientSvc.Spec.Type)
+	}
+}
+
+func TestGetObjectsClusteredBroker(t *testing.T) {
+	m := brokerFixture(3, corev1.ServiceTypeLoadBalancer)
+	m.Namespace = "broker-test"
+	objects := GetObjects(m)
+
+	var headless *corev1.Service
+	var config string
+	for _, obj := range objects {
+		switch obj := obj.(type) {
+		case *corev1.ConfigMap:
+			if obj.Name == natsConfigName {
+				config = obj.Data[natsConfigFile]
+			}
+		case *corev1.Service:
+			if obj.Name == natsHeadlessServiceName {
+				headless = obj
+			}
+		}
+	}
+
+	// The chart's NATS variables remain unquoted until nats-server expands them.
+	// Replace them only for decoding the rendered object in this test.
+	var parsed struct {
+		ServerName    string `json:"server_name"`
+		Authorization struct{ Token string }
+		Cluster       struct {
+			Name        string
+			Port        int32
+			NoAdvertise bool `json:"no_advertise"`
+			Routes      []string
+		}
+	}
+	jsonConfig := strings.NewReplacer("$SERVER_NAME", `"$SERVER_NAME"`, "$NATS_TOKEN", `"$NATS_TOKEN"`).Replace(config)
+	if err := json.Unmarshal([]byte(jsonConfig), &parsed); err != nil {
+		t.Fatalf("decode rendered nats.conf: %v", err)
+	}
+	if parsed.ServerName != "$SERVER_NAME" || parsed.Authorization.Token != "$NATS_TOKEN" {
+		t.Fatal("rendered nats.conf must preserve the chart's server identity and token configuration")
+	}
+	if parsed.Cluster.Name != "meshery-nats" || parsed.Cluster.Port != 6222 || !parsed.Cluster.NoAdvertise {
+		t.Errorf("unexpected cluster settings: %+v", parsed.Cluster)
+	}
+	wantRoutes := []string{
+		"nats://meshery-nats-0.meshery-nats-headless:6222",
+		"nats://meshery-nats-1.meshery-nats-headless:6222",
+		"nats://meshery-nats-2.meshery-nats-headless:6222",
+	}
+	if !slices.Equal(parsed.Cluster.Routes, wantRoutes) {
+		t.Errorf("routes = %v, want %v", parsed.Cluster.Routes, wantRoutes)
+	}
+
+	sts, clientService := findStatefulSetAndClientService(objects)
+	if sts == nil || clientService == nil || headless == nil {
+		t.Fatal("missing StatefulSet, client Service, or headless Service")
+	}
+	if sts.Spec.ServiceName != headless.Name || headless.Spec.ClusterIP != corev1.ClusterIPNone || !headless.Spec.PublishNotReadyAddresses {
+		t.Error("the StatefulSet must use headless DNS with pod addresses published during startup")
+	}
+	port := corev1.ServicePort{
+		Name: "cluster", Port: 6222, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromString("cluster"),
+	}
+	if !slices.Contains(headless.Spec.Ports, port) {
+		t.Errorf("headless Service ports = %v, want cluster port %+v", headless.Spec.Ports, port)
+	}
+	for _, port := range clientService.Spec.Ports {
+		if port.Port == 6222 || port.TargetPort == intstr.FromString("cluster") {
+			t.Errorf("client Service exposes cluster port %+v", port)
+		}
+	}
+	container := natsContainer(t, m)
+	if !slices.Contains(container.Ports, corev1.ContainerPort{Name: "cluster", ContainerPort: 6222, Protocol: corev1.ProtocolTCP}) {
+		t.Errorf("NATS container ports = %v, want cluster port 6222", container.Ports)
+	}
+}
+
+func TestGetObjectsSingleReplicaUsesChartDefaults(t *testing.T) {
+	// Exercise repeated rendering after a clustered Broker to detect mutation
+	// of the shared template, including slice-backed port fields.
+	GetObjects(brokerFixture(3, ""))
+	for _, size := range []int32{0, 1} {
+		m := brokerFixture(size, "")
+		objects := GetObjects(m)
+		for i, template := range natsTemplate {
+			want := template.DeepCopyObject().(Object)
+			want.SetNamespace(m.Namespace)
+			if !reflect.DeepEqual(objects[i], want) {
+				t.Errorf("broker size %d changed the chart defaults for %s", size, want.GetName())
+			}
+		}
 	}
 }
 

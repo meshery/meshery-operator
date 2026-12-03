@@ -31,7 +31,12 @@ const (
 	// therefore the fixed name of the NATS client Service, headless Service, and
 	// StatefulSet. The operator reads the client Service / StatefulSet by this
 	// name regardless of the Broker CR's name.
-	natsServiceName = "meshery-nats"
+	natsServiceName         = "meshery-nats"
+	natsHeadlessServiceName = natsServiceName + "-headless"
+	natsConfigName          = natsServiceName + "-config"
+	natsConfigFile          = "nats.conf"
+	natsClusterPortName     = "cluster"
+	natsClusterPort         = 6222
 
 	// clientPortName is the conventional NATS client port name; endpoint
 	// derivation also recognises the chart's "nats" port name and port 4222.
