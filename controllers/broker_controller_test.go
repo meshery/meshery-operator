@@ -68,6 +68,7 @@ const (
 	testOtherSecretName  = "other-secret"
 	testOtherValue       = "other"
 	testBrokerName       = "test-broker"
+	testBrokerUID        = "broker-uid"
 	testOverrideBroker   = "override-broker"
 	testMeshSyncName     = "test-meshsync"
 	testSyncName         = "test-sync"
@@ -247,7 +248,7 @@ type brokerCleanupFixture struct {
 
 func newBrokerCleanupFixture() *brokerCleanupFixture {
 	one := int32(1)
-	b := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{Name: "custom-broker", Namespace: "migration", UID: "broker-uid"}, Spec: v1alpha1.BrokerSpec{Size: one}}
+	b := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{Name: "custom-broker", Namespace: "migration", UID: testBrokerUID}, Spec: v1alpha1.BrokerSpec{Size: one}}
 	b.Status.Endpoint.Internal = "meshery-nats.migration.svc.cluster.local:4222"
 	owner := *metav1.NewControllerRef(b, v1alpha1.GroupVersion.WithKind("Broker"))
 	f := &brokerCleanupFixture{broker: b, objects: []client.Object{b}}
@@ -829,7 +830,7 @@ func TestEnsureAuthSecret(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
-				Name: testBrokerName, Namespace: testMesheryNamespace, UID: "broker-uid",
+				Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
 			}}
 			objects := []client.Object{broker}
 			if tc.existing != nil {
@@ -870,7 +871,7 @@ func TestEnsureBrokerRouteSecret(t *testing.T) {
 	scheme := setupMeshSyncTestScheme(t)
 	ctx := context.Background()
 	broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
-		Name: testBrokerName, Namespace: testMesheryNamespace, UID: "broker-uid",
+		Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
 	}}
 	clientKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: broker.Namespace}
 	routeKey := types.NamespacedName{Name: brokerpackage.RouteAuthSecretName, Namespace: broker.Namespace}
