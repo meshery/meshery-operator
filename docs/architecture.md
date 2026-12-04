@@ -110,9 +110,14 @@ Workload manifests are produced two different ways, one per CRD:
 - `pkg/meshsync/resources.go` - the MeshSync `Deployment` is a hand-authored Go
   struct (no Helm, no embedded YAML).
 
-`pkg/broker/broker.go` derives the broker endpoint and checks health via
-`ReadyReplicas`. `pkg/meshsync/meshsync.go` injects the broker URL and checks
-health. MeshSync's container probes are version-gated (`applyProbes`): pods
+`pkg/broker/broker.go` derives the broker endpoint and checks availability via
+`ReadyReplicas`. The Broker controller reports `Ready=True` for the current
+generation only when the StatefulSet returned by Server-Side Apply has observed
+its generation and has all desired replicas updated and ready on the same
+revision. During a rollout, available replicas can still serve the published
+endpoint while the Broker reports `Ready=False` with `RolloutInProgress`.
+`pkg/meshsync/meshsync.go` injects the broker URL and checks health. MeshSync's
+container probes are version-gated (`applyProbes`): pods
 running MeshSync ≥ v1.0.1 - the first release that serves `/healthz` (liveness)
 and `/readyz` (readiness, 503 until the broker connects) on the client port -
 get httpGet probes, while older images, moving channel tags a user pins

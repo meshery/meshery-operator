@@ -175,9 +175,11 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 		log.Error(err, "Failed to update broker status to Processing")
 	}
 
-	// Deploy broker resources
-	if result, err := r.deployBrokerResources(ctx, log, baseResource); err != nil {
-		return result, err
+	rolloutComplete, err := r.reconcileBroker(ctx, baseResource)
+	if err != nil {
+		log.Error(err, "Broker reconciliation failed")
+		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "ReconciliationFailed", err.Error())
+		return ctrl.Result{}, err
 	}
 
 	// Check broker health
@@ -191,15 +193,22 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 		return ctrl.Result{}, err
 	}
 
-	// Update status to Ready
-	if err := r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionTrue, "ReconciliationSuccessful", "Broker reconciled successfully"); err != nil {
-		log.Error(err, "Failed to update broker status to Ready")
+	status, reason, message := v1.ConditionTrue, "ReconciliationSuccessful", "Broker reconciled successfully"
+	if !rolloutComplete {
+		status, reason, message = v1.ConditionFalse, "RolloutInProgress", "Waiting for the NATS StatefulSet rollout to complete"
+	}
+	if err := r.updateStatusCondition(ctx, baseResource, "Ready", status, reason, message); err != nil {
+		log.Error(err, "Failed to update broker Ready condition")
 	}
 
 	// Publish first: MeshSync must see the new endpoint before cleanup waits
 	// for consumer rollouts. Do not prune on a failed/conflicting status patch.
 	if result, err := r.patchBrokerStatus(ctx, log, baseResource); err != nil || result.RequeueAfter > 0 {
 		return result, err
+	}
+	if !rolloutComplete {
+		// The owned StatefulSet's status updates will trigger reconciliation.
+		return ctrl.Result{}, nil
 	}
 	return r.reconcileBrokerCleanup(ctx, baseResource)
 }
@@ -219,16 +228,6 @@ func (r *BrokerReconciler) reconcileBrokerCleanup(ctx context.Context, baseResou
 		if err := r.updateStatusCondition(ctx, baseResource, "Cleanup", v1.ConditionTrue, "CleanupSucceeded", "No obsolete legacy broker workloads or services remain"); err != nil {
 			return ctrl.Result{}, ErrUpdateResource(err)
 		}
-	}
-	return ctrl.Result{}, nil
-}
-
-// deployBrokerResources deploys the broker controller and resources
-func (r *BrokerReconciler) deployBrokerResources(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) (ctrl.Result, error) {
-	if err := r.reconcileBroker(ctx, baseResource); err != nil {
-		log.Error(err, "Broker reconciliation failed")
-		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "ReconciliationFailed", err.Error())
-		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
 }
@@ -347,25 +346,32 @@ func (r *BrokerReconciler) Cleanup(ctx context.Context, baseResource *mesheryv1a
 // healthCheckNodePort, StatefulSet/Pod defaults) untouched, which eliminates the
 // read-modify-DeepEqual hot-loop the old sync helpers caused (WS-3 §4.3 #13,
 // §6.2.2). Applying the full ordered object set every reconcile also removes the
-// "return after first Create" partial-progress behaviour (#16).
-func (r *BrokerReconciler) reconcileBroker(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
+// "return after first Create" partial-progress behaviour (#16). The return
+// value reports whether the NATS StatefulSet has finished rolling out.
+func (r *BrokerReconciler) reconcileBroker(ctx context.Context, baseResource *mesheryv1alpha1.Broker) (bool, error) {
 	// The NATS StatefulSet reads its token from the meshery-nats-auth Secret, so
 	// that Secret must exist before the pod starts. Generate it once and keep the
 	// existing token on subsequent reconciles (SSA-applying a fresh random token
 	// every reconcile would rotate it and drop client connections).
 	if err := r.ensureAuthSecret(ctx, baseResource); err != nil {
-		return err
+		return false, err
 	}
+	rolloutComplete := false
 	for _, object := range brokerpackage.GetObjects(baseResource) {
 		object.SetNamespace(baseResource.Namespace)
 		if err := ctrl.SetControllerReference(baseResource, object, r.Scheme); err != nil {
-			return ErrReconcileBroker(err)
+			return false, ErrReconcileBroker(err)
 		}
 		if err := r.apply(ctx, object); err != nil {
-			return ErrReconcileBroker(err)
+			return false, ErrReconcileBroker(err)
+		}
+		if workload, ok := object.(*appsv1.StatefulSet); ok && workload.Spec.Replicas != nil {
+			// Apply returns the accepted spec and status. The informer cache
+			// may still report a complete rollout for the previous spec.
+			rolloutComplete = brokerpackage.StatefulSetRolloutComplete(workload, *workload.Spec.Replicas)
 		}
 	}
-	return nil
+	return rolloutComplete, nil
 }
 
 // ensureAuthSecret prepares the client token and, for clustered brokers, a
