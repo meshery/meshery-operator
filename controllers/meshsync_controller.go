@@ -205,6 +205,9 @@ func (r *MeshSyncReconciler) meshsyncsForBroker(ctx context.Context, obj client.
 // meshsyncsForBrokerService enqueues MeshSyncs that resolve their broker
 // directly from the NATS client Service, including cross-namespace references.
 func (r *MeshSyncReconciler) meshsyncsForBrokerService(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj == nil || obj.GetName() != brokerpackage.NATSServiceName {
+		return nil
+	}
 	serviceNamespace := obj.GetNamespace()
 
 	var meshsyncs mesheryv1alpha1.MeshSyncList
