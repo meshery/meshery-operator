@@ -251,10 +251,7 @@ func (r *BrokerReconciler) replacementBrokerRolledOut(ctx context.Context, broke
 
 // replacementBrokerRolloutComplete requires the owned workload to reach the desired revision and replicas.
 func replacementBrokerRolloutComplete(broker *mesheryv1alpha1.Broker, current *appsv1.StatefulSet, replicas int32) bool {
-	return isControlledByBroker(broker, current) && current.DeletionTimestamp == nil &&
-		current.Status.ObservedGeneration >= current.Generation && current.Status.CurrentRevision != "" &&
-		current.Status.CurrentRevision == current.Status.UpdateRevision &&
-		current.Status.Replicas == replicas && current.Status.UpdatedReplicas == replicas && current.Status.ReadyReplicas == replicas
+	return isControlledByBroker(broker, current) && brokerpackage.StatefulSetRolloutComplete(current, replicas)
 }
 
 // meshSyncBrokerRolledOut verifies that an owned consumer has rolled out the replacement configuration.

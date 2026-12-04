@@ -59,6 +59,85 @@ const (
 	brokerLabelValue = "broker"
 )
 
+func TestBrokerReadyTracksStatefulSetRollout(t *testing.T) {
+	const previousRevision, nextRevision = "previous", "next"
+	for _, tc := range []struct {
+		name            string
+		current, update string
+		observed        int64
+		updated         int32
+		staleCache      bool
+		wantReady       bool
+	}{
+		{name: "stale StatefulSet generation", observed: 1, current: previousRevision, update: previousRevision, updated: 1},
+		{name: "old pod still ready during rollout", observed: 2, current: previousRevision, update: nextRevision},
+		{name: "cache still reports the previous rollout complete", observed: 1, current: previousRevision, update: previousRevision, updated: 1, staleCache: true},
+		{name: "rollout complete", observed: 2, current: nextRevision, update: nextRevision, updated: 1, wantReady: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			scheme := runtime.NewScheme()
+			g.Expect(k8sscheme.AddToScheme(scheme)).To(Succeed())
+			g.Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+			broker := &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID, Generation: 2, Finalizers: []string{brokerFinalizer}},
+				Spec:       v1alpha1.BrokerSpec{Size: 1, Version: "2.14.2-alpine"},
+				Status: v1alpha1.BrokerStatus{Conditions: []metav1.Condition{{
+					Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: 1,
+					Reason: "ReconciliationSuccessful", Message: "Broker reconciled successfully", LastTransitionTime: metav1.Now(),
+				}}},
+			}
+			objects := []client.Object{broker, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.AuthSecretName, Namespace: broker.Namespace},
+				Data:       map[string][]byte{authTokenKey: []byte("test-token")},
+			}}
+			var appliedWorkload *v1.StatefulSet
+			for _, object := range brokerpackage.GetObjects(broker) {
+				if workload, ok := object.(*v1.StatefulSet); ok {
+					workload.Generation = 2
+					workload.Status = v1.StatefulSetStatus{
+						ObservedGeneration: tc.observed, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: tc.updated,
+						CurrentRevision: tc.current, UpdateRevision: tc.update,
+					}
+					appliedWorkload = workload.DeepCopy()
+					if tc.staleCache {
+						// The cached object's previous rollout is internally complete,
+						// but apply returns the newer generation from the API server.
+						workload.Generation = 1
+					}
+				}
+				objects = append(objects, object.(client.Object))
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(broker, &v1.StatefulSet{}).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if patch.Type() == types.ApplyPatchType {
+						if workload, ok := obj.(*v1.StatefulSet); ok {
+							appliedWorkload.DeepCopyInto(workload)
+						}
+						return nil
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			}).Build()
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+			_, err := r.performReconciliation(t.Context(), logr.Discard(), broker.DeepCopy())
+			g.Expect(err).NotTo(HaveOccurred())
+			current := &v1alpha1.Broker{}
+			g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(broker), current)).To(Succeed())
+			condition := meta.FindStatusCondition(current.Status.Conditions, "Ready")
+			g.Expect(condition).NotTo(BeNil())
+			wantStatus, wantReason := metav1.ConditionFalse, "RolloutInProgress"
+			if tc.wantReady {
+				wantStatus, wantReason = metav1.ConditionTrue, "ReconciliationSuccessful"
+			}
+			g.Expect(condition.Status).To(Equal(wantStatus))
+			g.Expect(condition.Reason).To(Equal(wantReason))
+			g.Expect(condition.ObservedGeneration).To(Equal(current.Generation))
+			g.Expect(current.Status.Endpoint.Internal).NotTo(BeEmpty(), "available replicas should keep the endpoint published")
+		})
+	}
+}
+
 // Fixture names shared by the Broker/MeshSync reconcile tests, kept in one
 // place so the repeated literals do not trip golangci-lint goconst.
 const (

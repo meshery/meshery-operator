@@ -207,8 +207,8 @@ func BuildAuthSecret(namespace, token string) *corev1.Secret {
 }
 
 // CheckHealth reports whether the NATS StatefulSet has reached its desired ready
-// replica count. StatefulSets do not populate status.conditions reliably, so
-// ReadyReplicas is the authoritative signal.
+// replica count. It measures availability, which can include replicas from a
+// previous revision during a rollout.
 func CheckHealth(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client) error {
 	obj := &v1.StatefulSet{}
 	if err := c.Get(ctx, types.NamespacedName{Name: natsServiceName, Namespace: m.Namespace}, obj); err != nil {
@@ -220,6 +220,15 @@ func CheckHealth(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client
 		return ErrBrokerReplicasNotReady(fmt.Sprintf("%d of %d replicas ready", obj.Status.ReadyReplicas, desired))
 	}
 	return nil
+}
+
+// StatefulSetRolloutComplete reports whether every desired replica is ready on
+// the current StatefulSet revision after Kubernetes has observed its spec.
+func StatefulSetRolloutComplete(workload *v1.StatefulSet, replicas int32) bool {
+	status := workload.Status
+	return workload.DeletionTimestamp == nil && status.ObservedGeneration >= workload.Generation &&
+		status.CurrentRevision != "" && status.CurrentRevision == status.UpdateRevision &&
+		status.Replicas == replicas && status.UpdatedReplicas == replicas && status.ReadyReplicas == replicas
 }
 
 // GetEndpoint derives the broker endpoints from the client Service and writes
