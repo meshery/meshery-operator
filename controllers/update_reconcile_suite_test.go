@@ -3,6 +3,8 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
 	mesheryv1alpha1 "github.com/meshery/meshery-operator/api/v1alpha1"
@@ -42,6 +44,77 @@ var _ = Describe("Controller update reconciliation", func() {
 			Expect(err.Error()).To(ContainSubstring("already exists"))
 		}
 	}
+
+	DescribeTable("refreshes a namespace-only MeshSync when the NATS Service port changes",
+		func(brokerNamespacePrefix, meshsyncNamespacePrefix string) {
+			brokerNamespace := fmt.Sprintf("%s-%d", brokerNamespacePrefix, GinkgoRandomSeed())
+			meshsyncNamespace := fmt.Sprintf("%s-%d", meshsyncNamespacePrefix, GinkgoRandomSeed())
+			createNamespace(brokerNamespace)
+			if meshsyncNamespace != brokerNamespace {
+				createNamespace(meshsyncNamespace)
+			}
+
+			const initialPort = 4222
+			const updatedPort = 14222
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: natsObjectName, Namespace: brokerNamespace},
+				Spec: corev1.ServiceSpec{
+					Ports: []corev1.ServicePort{{Name: testNatsClientPort, Port: initialPort}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, service)).To(Succeed())
+
+			// No Broker CR exists. MeshSync gets its endpoint directly from the Service.
+			key := types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNamespace}
+			meshsync := &mesheryv1alpha1.MeshSync{
+				ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+				Spec: mesheryv1alpha1.MeshSyncSpec{
+					Size: 1,
+					Broker: mesheryv1alpha1.MeshsyncBroker{
+						Native: mesheryv1alpha1.NativeMeshsyncBroker{Namespace: brokerNamespace},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
+
+			By("simulating a ready MeshSync Deployment in envtest")
+			Eventually(func() error {
+				deployment := &appsv1.Deployment{}
+				if err := k8sClient.Get(ctx, key, deployment); err != nil {
+					return err
+				}
+				deployment.Status.ObservedGeneration = deployment.Generation
+				deployment.Status.Replicas = 1
+				deployment.Status.ReadyReplicas = 1
+				return k8sClient.Status().Update(ctx, deployment)
+			}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+			expectEndpoint := func(port int) {
+				wantURL := natsURL(net.JoinHostPort(service.Spec.ClusterIP, strconv.Itoa(port)))
+				Eventually(func(g Gomega) {
+					deployment := &appsv1.Deployment{}
+					g.Expect(k8sClient.Get(ctx, key, deployment)).To(Succeed())
+					g.Expect(deployment.Spec.Template.Spec.Containers).ToNot(BeEmpty())
+					g.Expect(deployment.Spec.Template.Spec.Containers[0].Env).To(ContainElement(
+						corev1.EnvVar{Name: testBrokerURLEnv, Value: wantURL},
+					))
+
+					current := &mesheryv1alpha1.MeshSync{}
+					g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+					g.Expect(current.Status.PublishingTo).To(Equal(wantURL))
+					g.Expect(meta.IsStatusConditionTrue(current.Status.Conditions, meshsyncReadyCondition)).To(BeTrue())
+				}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+			}
+			expectEndpoint(initialPort)
+
+			By("changing only the NATS Service client port")
+			service.Spec.Ports[0].Port = updatedPort
+			Expect(k8sClient.Update(ctx, service)).To(Succeed())
+			expectEndpoint(updatedPort)
+		},
+		Entry("in the same namespace", "broker-service-local", "broker-service-local"),
+		Entry("across namespaces", "broker-service-remote", "meshsync-service-remote"),
+	)
 
 	It("updates an existing broker statefulset when the broker spec changes", func() {
 		namespace := fmt.Sprintf("broker-update-%d", GinkgoRandomSeed())

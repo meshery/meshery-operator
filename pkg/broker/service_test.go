@@ -92,13 +92,13 @@ func TestGetObjectsFromChart(t *testing.T) {
 
 	sts, clientSvc := findStatefulSetAndClientService(objs)
 	if sts == nil {
-		t.Fatalf("no StatefulSet named %q among chart objects", natsServiceName)
+		t.Fatalf("no StatefulSet named %q among chart objects", NATSServiceName)
 	}
 	if sts.Spec.Replicas == nil || *sts.Spec.Replicas != 3 {
 		t.Errorf("StatefulSet replicas = %v, want 3 (from spec.size)", sts.Spec.Replicas)
 	}
 	if clientSvc == nil {
-		t.Fatalf("no client Service named %q among chart objects", natsServiceName)
+		t.Fatalf("no client Service named %q among chart objects", NATSServiceName)
 	}
 	if clientSvc.Spec.Type != corev1.ServiceTypeClusterIP {
 		t.Errorf("client Service type = %q, want ClusterIP (from spec)", clientSvc.Spec.Type)
@@ -328,7 +328,7 @@ func natsContainer(t *testing.T, m *mesheryv1alpha1.Broker) corev1.Container {
 	t.Helper()
 	sts, _ := findStatefulSetAndClientService(GetObjects(m))
 	if sts == nil {
-		t.Fatalf("no StatefulSet named %q among chart objects", natsServiceName)
+		t.Fatalf("no StatefulSet named %q among chart objects", NATSServiceName)
 	}
 	for _, c := range sts.Spec.Template.Spec.Containers {
 		if c.Name == natsName {
@@ -363,11 +363,11 @@ func findStatefulSetAndClientService(objs []Object) (*appsv1.StatefulSet, *corev
 	for _, o := range objs {
 		switch x := o.(type) {
 		case *appsv1.StatefulSet:
-			if x.Name == natsServiceName {
+			if x.Name == NATSServiceName {
 				sts = x
 			}
 		case *corev1.Service:
-			if x.Name == natsServiceName {
+			if x.Name == NATSServiceName {
 				svc = x
 			}
 		}

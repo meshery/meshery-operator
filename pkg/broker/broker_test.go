@@ -58,7 +58,7 @@ var _ = Describe("Broker functions test cases", func() {
 			s := &v1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Namespace: defaultNamespace,
-					Name:      natsServiceName,
+					Name:      NATSServiceName,
 				},
 				Spec: v1.StatefulSetSpec{
 					Replicas: &m.Spec.Size,
@@ -69,7 +69,7 @@ var _ = Describe("Broker functions test cases", func() {
 					},
 					Template: corev1.PodTemplateSpec{
 						ObjectMeta: metav1.ObjectMeta{
-							Name: natsServiceName,
+							Name: NATSServiceName,
 							Labels: map[string]string{
 								appLabelKey: brokerComponent,
 							},
@@ -116,7 +116,7 @@ var _ = Describe("Broker functions test cases", func() {
 			By("Create the broker client Service under its fixed chart name")
 			s := &corev1.Service{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      natsServiceName,
+					Name:      NATSServiceName,
 					Namespace: defaultNamespace,
 				},
 				Spec: corev1.ServiceSpec{

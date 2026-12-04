@@ -27,13 +27,13 @@ const (
 	componentLabelKey = "component"
 	brokerComponent   = "broker"
 
-	// natsServiceName is the release name used to render the vendored chart, and
+	// NATSServiceName is the release name used to render the vendored chart, and
 	// therefore the fixed name of the NATS client Service, headless Service, and
 	// StatefulSet. The operator reads the client Service / StatefulSet by this
 	// name regardless of the Broker CR's name.
-	natsServiceName         = "meshery-nats"
-	natsHeadlessServiceName = natsServiceName + "-headless"
-	natsConfigName          = natsServiceName + "-config"
+	NATSServiceName         = "meshery-nats"
+	natsHeadlessServiceName = NATSServiceName + "-headless"
+	natsConfigName          = NATSServiceName + "-config"
 	natsConfigFile          = "nats.conf"
 	natsClusterPortName     = "cluster"
 	natsClusterPort         = 6222
