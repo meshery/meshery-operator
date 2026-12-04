@@ -64,7 +64,7 @@ func overlayBrokerSpec(obj Object, m *mesheryv1alpha1.Broker) {
 			o.Data[natsConfigFile] = withClusterConfig(o.Data[natsConfigFile])
 		}
 	case *v1.StatefulSet:
-		if o.Name != natsServiceName {
+		if o.Name != NATSServiceName {
 			return
 		}
 		o.Spec.Replicas = &replicas
@@ -91,7 +91,7 @@ func overlayBrokerSpec(obj Object, m *mesheryv1alpha1.Broker) {
 		}
 	case *corev1.Service:
 		switch o.Name {
-		case natsServiceName:
+		case NATSServiceName:
 			applyServiceSpec(o, m.Spec.Service)
 		case natsHeadlessServiceName:
 			if replicas > 1 {
@@ -123,14 +123,14 @@ func withClusterConfig(config string) string {
     "routes": $%s
   }
 }
-`, base, natsServiceName, natsClusterPort, natsRouteUser, natsRouteAuthEnv, natsRouteURLsEnv)
+`, base, NATSServiceName, natsClusterPort, natsRouteUser, natsRouteAuthEnv, natsRouteURLsEnv)
 }
 
 func clusterRouteEnv(replicas int32) []corev1.EnvVar {
 	routes := make([]string, replicas)
 	for ordinal := range routes {
 		routes[ordinal] = fmt.Sprintf(`"nats://%s:$(%s)@%s-%d.%s:%d"`,
-			natsRouteUser, natsRouteAuthEnv, natsServiceName, ordinal, natsHeadlessServiceName, natsClusterPort)
+			natsRouteUser, natsRouteAuthEnv, NATSServiceName, ordinal, natsHeadlessServiceName, natsClusterPort)
 	}
 
 	// Kubernetes expands references to earlier environment variables in Value.
@@ -211,7 +211,7 @@ func BuildAuthSecret(namespace, token string) *corev1.Secret {
 // previous revision during a rollout.
 func CheckHealth(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client) error {
 	obj := &v1.StatefulSet{}
-	if err := c.Get(ctx, types.NamespacedName{Name: natsServiceName, Namespace: m.Namespace}, obj); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Name: NATSServiceName, Namespace: m.Namespace}, obj); err != nil {
 		return ErrGettingBrokerResource(err)
 	}
 
@@ -237,7 +237,7 @@ func StatefulSetRolloutComplete(workload *v1.StatefulSet, replicas int32) bool {
 // nats:// scheme (and any token) is applied where the endpoint is consumed.
 func GetEndpoint(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client, apiServerURL string) error {
 	serviceObj := &corev1.Service{}
-	if err := c.Get(ctx, types.NamespacedName{Name: natsServiceName, Namespace: m.Namespace}, serviceObj); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Name: NATSServiceName, Namespace: m.Namespace}, serviceObj); err != nil {
 		return ErrGettingBrokerResource(err)
 	}
 

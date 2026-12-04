@@ -129,6 +129,8 @@ func (r *MeshSyncReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Watch Broker objects so a change to a referenced Broker's endpoint
 	// re-enqueues the MeshSync that consumes it, propagating the new BROKER_URL
 	// without manual intervention (WS-3 §4.3 #15, WS-4 §6.2.4).
+	// Watch the client Service for namespace-only references, which can work
+	// without a Broker object to trigger reconciliation.
 	// Own the mirrored auth Secret in addition to the Deployment so that deletion
 	// or out-of-band mutation of meshery-nats-auth re-enqueues MeshSync and
 	// self-heals the credential required by the pod's secretKeyRef.
@@ -139,6 +141,13 @@ func (r *MeshSyncReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Secret{}).
 		Watches(&mesheryv1alpha1.Broker{}, handler.EnqueueRequestsFromMapFunc(r.meshsyncsForBroker)).
+		Watches(
+			&corev1.Service{},
+			handler.EnqueueRequestsFromMapFunc(r.meshsyncsForBrokerService),
+			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+				return obj.GetName() == brokerpackage.NATSServiceName
+			})),
+		).
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.meshsyncsForAuthSecret),
@@ -188,6 +197,31 @@ func (r *MeshSyncReconciler) meshsyncsForBroker(ctx context.Context, obj client.
 				Name:      meshsyncs.Items[i].Name,
 				Namespace: meshsyncs.Items[i].Namespace,
 			}})
+		}
+	}
+	return requests
+}
+
+// meshsyncsForBrokerService enqueues MeshSyncs that resolve their broker
+// directly from the NATS client Service, including cross-namespace references.
+func (r *MeshSyncReconciler) meshsyncsForBrokerService(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj == nil || obj.GetName() != brokerpackage.NATSServiceName {
+		return nil
+	}
+	serviceNamespace := obj.GetNamespace()
+
+	var meshsyncs mesheryv1alpha1.MeshSyncList
+	if err := r.List(ctx, &meshsyncs); err != nil {
+		r.Log.Error(err, "unable to list MeshSync resources for Broker Service watch", "namespace", serviceNamespace)
+		return nil
+	}
+
+	var requests []reconcile.Request
+	for i := range meshsyncs.Items {
+		meshsync := &meshsyncs.Items[i]
+		broker := meshsync.Spec.Broker
+		if broker.Custom.URL == "" && broker.Native.Name == "" && broker.Native.Namespace == serviceNamespace {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(meshsync)})
 		}
 	}
 	return requests

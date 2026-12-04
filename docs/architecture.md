@@ -88,13 +88,17 @@ Each `Reconcile` uses one `defer` with **named return values** to record
 manager with leader election (stable lease `meshery-operator-leader.meshery.io`),
 `healthz`/`readyz`, and a metrics server.
 
+MeshSync watches the `meshery-nats` client Service for namespace-only native
+Broker references. A Service event queues MeshSync resources that reference its
+namespace, even when there is no Broker custom resource. Reconciliation updates
+the Deployment's `BROKER_URL` and MeshSync's `status.publishing-to` from the
+current Service endpoint.
+
 ### Known structural debt (tracked in the modernization plan)
 
 - The reconcile sync overwrites `existing.Spec = desired.Spec` and gates on
   `Semantic.DeepEqual`, which fights server-defaulted fields and can hot-loop.
   Server-Side Apply replaces this in WS-3 (#785).
-- Only the primary workload is `Owns()`'d; the broker `Service`/`ConfigMap`s are
-  not watched, so endpoint changes are not re-triggered (WS-3).
 - Endpoint derivation performs blocking TCP dials in the reconcile path; it
   becomes a pure, non-blocking function over the `Service` in WS-3/WS-4.
 
