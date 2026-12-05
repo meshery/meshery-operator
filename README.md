@@ -105,11 +105,6 @@ Find out more on the <a href="https://meshery.io/community#meshmates">Meshery co
 
 <div>&nbsp;</div>
 
-
-
-<!-- <a href="https://youtu.be/MXQV-i-Hkf8"><img alt="Deploying Linkerd with Meshery" src="https://docs.meshery.io/assets/img/readme/deploying-linkerd-with-meshery.png" width="100%" align="center" /></a> -->
-
-
 ### License
 
 This repository and site are available as open-source under the terms of the [Apache 2.0 License](https://opensource.org/licenses/Apache-2.0).
