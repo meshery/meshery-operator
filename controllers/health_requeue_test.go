@@ -1,0 +1,184 @@
+/*
+Copyright Meshery Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controllers
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	mesheryv1alpha1 "github.com/meshery/meshery-operator/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+)
+
+const (
+	testStatefulSetResource = "statefulsets"
+	testDeploymentResource  = "deployments"
+)
+
+func healthTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := mesheryv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return scheme
+}
+
+// ssaCreateOrIgnore simulates Server-Side Apply on controller-runtime's fake
+// client so applied workloads exist with 0 ReadyReplicas for health checks.
+func ssaCreateOrIgnore(ctx context.Context, cli client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if patch.Type() == types.ApplyPatchType {
+		applied := obj.DeepCopyObject().(client.Object)
+		applied.SetResourceVersion("")
+		err := cli.Create(ctx, applied)
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
+		return err
+	}
+	return cli.Patch(ctx, obj, patch, opts...)
+}
+
+func assertReconcileContract(t *testing.T, res ctrl.Result, err error, wantRequeue time.Duration, wantErr bool) {
+	t.Helper()
+	if !res.IsZero() && err != nil {
+		t.Fatalf("returned both non-zero result (%+v) and non-nil error (%v)", res, err)
+	}
+	if (err != nil) != wantErr {
+		t.Fatalf("err = %v, wantErr = %v", err, wantErr)
+	}
+	if res.RequeueAfter != wantRequeue {
+		t.Fatalf("RequeueAfter = %v, want %v", res.RequeueAfter, wantRequeue)
+	}
+}
+
+func TestHealthCheckRequeueContract(t *testing.T) {
+	scheme := healthTestScheme(t)
+
+	t.Run("BrokerReconciler unready StatefulSet requeues after 5s without error", func(t *testing.T) {
+		b := &mesheryv1alpha1.Broker{
+			ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, Finalizers: []string{brokerFinalizer}},
+			Spec:       mesheryv1alpha1.BrokerSpec{Size: 1},
+		}
+		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.Broker{}).WithObjects(b).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{Patch: ssaCreateOrIgnore})
+		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+		res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)})
+		assertReconcileContract(t, res, err, healthCheckRetryInterval, false)
+
+		current := &mesheryv1alpha1.Broker{}
+		if getErr := c.Get(context.Background(), client.ObjectKeyFromObject(b), current); getErr != nil {
+			t.Fatal(getErr)
+		}
+		ready := meta.FindStatusCondition(current.Status.Conditions, "Ready")
+		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != healthCheckFailedReason {
+			t.Fatalf("Ready condition = %+v, want False/%s", ready, healthCheckFailedReason)
+		}
+	})
+
+	t.Run("BrokerReconciler API lookup error returns err without RequeueAfter", func(t *testing.T) {
+		b := &mesheryv1alpha1.Broker{
+			ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, Finalizers: []string{brokerFinalizer}},
+			Spec:       mesheryv1alpha1.BrokerSpec{Size: 1},
+		}
+		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.Broker{}).WithObjects(b).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Patch: ssaCreateOrIgnore,
+			Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.StatefulSet); ok {
+					return apierrors.NewForbidden(schema.GroupResource{Group: appsv1.GroupName, Resource: testStatefulSetResource}, key.Name, nil)
+				}
+				return cli.Get(ctx, key, obj, opts...)
+			},
+		})
+		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+		res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)})
+		assertReconcileContract(t, res, err, 0, true)
+	})
+
+	t.Run("MeshSyncReconciler unready Deployment requeues after 5s without error", func(t *testing.T) {
+		m := &mesheryv1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testMesheryNamespace, Finalizers: []string{meshsyncFinalizer}},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Custom: mesheryv1alpha1.CustomMeshsyncBroker{URL: testNatsURL},
+				},
+			},
+		}
+		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.MeshSync{}).WithObjects(m).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{Patch: ssaCreateOrIgnore})
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+		res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+		assertReconcileContract(t, res, err, healthCheckRetryInterval, false)
+
+		current := &mesheryv1alpha1.MeshSync{}
+		if getErr := c.Get(context.Background(), client.ObjectKeyFromObject(m), current); getErr != nil {
+			t.Fatal(getErr)
+		}
+		ready := meta.FindStatusCondition(current.Status.Conditions, meshsyncReadyCondition)
+		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != healthCheckFailedReason {
+			t.Fatalf("Ready condition = %+v, want False/%s", ready, healthCheckFailedReason)
+		}
+	})
+
+	t.Run("MeshSyncReconciler API lookup error returns err without RequeueAfter", func(t *testing.T) {
+		m := &mesheryv1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testMesheryNamespace, Finalizers: []string{meshsyncFinalizer}},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Custom: mesheryv1alpha1.CustomMeshsyncBroker{URL: testNatsURL},
+				},
+			},
+		}
+		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.MeshSync{}).WithObjects(m).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Patch: ssaCreateOrIgnore,
+			Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.Deployment); ok {
+					return apierrors.NewForbidden(schema.GroupResource{Group: appsv1.GroupName, Resource: testDeploymentResource}, key.Name, nil)
+				}
+				return cli.Get(ctx, key, obj, opts...)
+			},
+		})
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+		res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+		assertReconcileContract(t, res, err, 0, true)
+	})
+}
