@@ -25,6 +25,7 @@ import (
 	brokerpackage "github.com/meshery/meshery-operator/pkg/broker"
 	"github.com/meshery/meshery-operator/pkg/metrics"
 	"github.com/meshery/meshery-operator/pkg/utils"
+	meshkiterrors "github.com/meshery/meshkit/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
@@ -183,9 +184,8 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 	}
 
 	// Check broker health
-	if err := r.checkBrokerHealth(ctx, baseResource); err != nil {
-		log.Info("Health check failed, will retry in 5 seconds", "error", err)
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
+	if retryAfter, healthErr := r.checkBrokerHealthStatus(ctx, baseResource); healthErr != nil {
+		return healthCheckResult(log, retryAfter, healthErr)
 	}
 
 	// Get broker endpoint
@@ -232,13 +232,62 @@ func (r *BrokerReconciler) reconcileBrokerCleanup(ctx context.Context, baseResou
 	return ctrl.Result{}, nil
 }
 
+const (
+	healthCheckRetryInterval = 5 * time.Second
+	healthCheckFailedReason  = "HealthCheckFailed"
+)
+
+// checkWorkloadHealth evaluates a workload health check, records Ready=False on
+// failure, and requests a timed requeue when the workload is still starting up
+// rather than failing an API lookup.
+func checkWorkloadHealth(
+	check func() error,
+	recordCondition func(message string),
+	notReadyCode string,
+	wrapConditionMessage bool,
+) (time.Duration, error) {
+	rawErr := check()
+	if rawErr == nil {
+		return 0, nil
+	}
+	wrapped := ErrCheckHealth(rawErr)
+	if wrapConditionMessage {
+		recordCondition(wrapped.Error())
+	} else {
+		recordCondition(rawErr.Error())
+	}
+	if meshkiterrors.GetCode(rawErr) == notReadyCode {
+		return healthCheckRetryInterval, wrapped
+	}
+	return 0, wrapped
+}
+
+// healthCheckResult turns a workload health failure into a controller-runtime
+// return pair without ever returning both a non-zero Result and a non-nil err.
+func healthCheckResult(log logr.Logger, retryAfter time.Duration, err error) (ctrl.Result, error) {
+	if retryAfter > 0 {
+		log.Info("Health check failed, will retry in 5 seconds", "error", err)
+		return ctrl.Result{RequeueAfter: retryAfter}, nil
+	}
+	log.Error(err, "Health check failed")
+	return ctrl.Result{}, err
+}
+
+func (r *BrokerReconciler) checkBrokerHealthStatus(ctx context.Context, baseResource *mesheryv1alpha1.Broker) (time.Duration, error) {
+	return checkWorkloadHealth(
+		func() error { return brokerpackage.CheckHealth(ctx, baseResource, r.Client) },
+		func(message string) {
+			_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, healthCheckFailedReason, message)
+		},
+		brokerpackage.ErrBrokerReplicasNotReadyCode,
+		false,
+	)
+}
+
 // checkBrokerHealth checks if the broker controller is healthy
 func (r *BrokerReconciler) checkBrokerHealth(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
-	if err := brokerpackage.CheckHealth(ctx, baseResource, r.Client); err != nil {
-		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "HealthCheckFailed", err.Error())
-		return ErrCheckHealth(err)
-	}
-	return nil
+	_, err := r.checkBrokerHealthStatus(ctx, baseResource)
+	return err
 }
 
 // apiServerHost returns the Kubernetes API server host when a rest.Config is
