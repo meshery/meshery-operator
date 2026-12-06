@@ -58,7 +58,8 @@ const (
 	// brokerFieldManager is the stable Server-Side Apply field manager for all
 	// broker-owned objects. It must not change across releases, or the API
 	// server would treat previously-applied fields as orphaned.
-	brokerFieldManager = "meshery-operator-broker"
+	brokerFieldManager   = "meshery-operator-broker"
+	cleanupConditionType = "Cleanup"
 )
 
 // +kubebuilder:rbac:groups=meshery.io,resources=brokers,verbs=get;list;watch;create;update;patch;delete
@@ -122,7 +123,7 @@ func (r *BrokerReconciler) handleDeletion(ctx context.Context, log logr.Logger, 
 	log.Info("Executing broker finalizers")
 	if err := r.Cleanup(ctx, baseResource); err != nil {
 		log.Error(err, "Failed to cleanup broker")
-		_ = r.updateStatusCondition(ctx, baseResource, "Cleanup", v1.ConditionFalse, "CleanupFailed", err.Error())
+		_ = r.updateStatusCondition(ctx, baseResource, cleanupConditionType, v1.ConditionFalse, "CleanupFailed", err.Error())
 		return ctrl.Result{}, ErrDeleteBroker(err)
 	}
 
@@ -218,14 +219,14 @@ func (r *BrokerReconciler) reconcileBrokerCleanup(ctx context.Context, baseResou
 	retryAfter, err := r.cleanupObsoleteBrokerResources(ctx, baseResource)
 	if err != nil {
 		err = ErrCleanupBroker(baseResource.Namespace, baseResource.Name, err)
-		_ = r.updateStatusCondition(ctx, baseResource, "Cleanup", v1.ConditionFalse, "CleanupFailed", err.Error())
+		_ = r.updateStatusCondition(ctx, baseResource, cleanupConditionType, v1.ConditionFalse, "CleanupFailed", err.Error())
 		return ctrl.Result{}, err
 	}
 	if retryAfter > 0 {
 		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
-	if condition := meta.FindStatusCondition(baseResource.Status.Conditions, "Cleanup"); condition != nil && condition.Status != v1.ConditionTrue {
-		if err := r.updateStatusCondition(ctx, baseResource, "Cleanup", v1.ConditionTrue, "CleanupSucceeded", "No obsolete legacy broker workloads or services remain"); err != nil {
+	if condition := meta.FindStatusCondition(baseResource.Status.Conditions, cleanupConditionType); condition != nil && condition.Status != v1.ConditionTrue {
+		if err := r.updateStatusCondition(ctx, baseResource, cleanupConditionType, v1.ConditionTrue, "CleanupSucceeded", "No obsolete legacy broker workloads or services remain"); err != nil {
 			return ctrl.Result{}, ErrUpdateResource(err)
 		}
 	}
@@ -388,28 +389,15 @@ func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *m
 }
 
 // ensureBrokerSecret generates a credential once and repairs missing or empty
-// keys. The NATS container references the key through a non-optional selector.
+// keys, and ensures pre-existing unowned Secrets are controlled by the Broker so
+// the Owns(&corev1.Secret{}) watch can self-heal them. The NATS container
+// references the key through a non-optional selector.
 func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, name string) error {
 	key := types.NamespacedName{Name: name, Namespace: baseResource.Namespace}
 	existing := &corev1.Secret{}
 	err := r.Get(ctx, key, existing)
 	if err == nil {
-		if len(existing.Data["token"]) > 0 {
-			return nil
-		}
-		var token string
-		token, err = brokerpackage.GenerateToken()
-		if err != nil {
-			return ErrCreateBroker(err)
-		}
-		if existing.Data == nil {
-			existing.Data = map[string][]byte{}
-		}
-		existing.Data["token"] = []byte(token)
-		if err = r.Update(ctx, existing); err != nil {
-			return ErrUpdateResource(err)
-		}
-		return nil
+		return r.reconcileExistingBrokerSecret(ctx, baseResource, existing)
 	}
 	if !kubeerror.IsNotFound(err) {
 		return ErrGetBroker(err)
@@ -429,6 +417,36 @@ func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource 
 			return nil
 		}
 		return ErrCreateBroker(err)
+	}
+	return nil
+}
+
+// reconcileExistingBrokerSecret repairs an empty or missing token key and
+// attaches the Broker as controller owner when the Secret has no existing
+// controller OwnerReference.
+func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, existing *corev1.Secret) error {
+	needsUpdate := false
+	if len(existing.Data["token"]) == 0 {
+		token, err := brokerpackage.GenerateToken()
+		if err != nil {
+			return ErrCreateBroker(err)
+		}
+		if existing.Data == nil {
+			existing.Data = map[string][]byte{}
+		}
+		existing.Data["token"] = []byte(token)
+		needsUpdate = true
+	}
+	if v1.GetControllerOf(existing) == nil {
+		if err := ctrl.SetControllerReference(baseResource, existing, r.Scheme); err != nil {
+			return ErrReconcileBroker(err)
+		}
+		needsUpdate = true
+	}
+	if needsUpdate {
+		if err := r.Update(ctx, existing); err != nil {
+			return ErrUpdateResource(err)
+		}
 	}
 	return nil
 }
