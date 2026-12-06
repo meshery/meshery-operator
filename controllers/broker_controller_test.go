@@ -986,57 +986,6 @@ func TestEnsureAuthSecretOwnership(t *testing.T) {
 		}
 	})
 
-	t.Run("ControlledByAnotherControllerRetainsOwnership", func(t *testing.T) {
-		isController := true
-		broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
-			Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
-		}}
-		const otherUID = types.UID("other-controller-uid")
-		existing := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      brokerpackage.AuthSecretName,
-				Namespace: testMesheryNamespace,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: "external-secrets.io/v1beta1",
-					Kind:       "ExternalSecret",
-					Name:       "external-nats-auth",
-					UID:        otherUID,
-					Controller: &isController,
-				}},
-			},
-			Data: map[string][]byte{authTokenKey: []byte("t-external")},
-		}
-		updateCount := 0
-		base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, existing).Build()
-		c := interceptor.NewClient(base, interceptor.Funcs{
-			Update: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-				updateCount++
-				return client.Update(ctx, obj, opts...)
-			},
-		})
-		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
-
-		if err := r.ensureAuthSecret(ctx, broker); err != nil {
-			t.Fatalf("ensureAuthSecret: %v", err)
-		}
-		if updateCount != 0 {
-			t.Errorf("expected 0 updates for Secret controlled by another controller, got %d", updateCount)
-		}
-
-		secret := &corev1.Secret{}
-		key := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace}
-		if err := c.Get(ctx, key, secret); err != nil {
-			t.Fatalf("get %s: %v", brokerpackage.AuthSecretName, err)
-		}
-		if metav1.IsControlledBy(secret, broker) {
-			t.Errorf("Secret must not be re-owned by Broker when already controlled by another controller")
-		}
-		ctrlRef := metav1.GetControllerOf(secret)
-		if ctrlRef == nil || ctrlRef.UID != otherUID {
-			t.Errorf("controller OwnerReference = %+v, want UID %q", ctrlRef, otherUID)
-		}
-	})
-
 	t.Run("PreExistingClusterRouteSecretGetsOwnerReference", func(t *testing.T) {
 		broker := &v1alpha1.Broker{
 			ObjectMeta: metav1.ObjectMeta{
@@ -1072,6 +1021,84 @@ func TestEnsureAuthSecretOwnership(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEnsureAuthSecretExternalOwnership(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	isController := true
+	const otherUID = types.UID("other-controller-uid")
+
+	tests := []struct {
+		data        map[string][]byte
+		name        string
+		wantUpdates int
+	}{
+		{
+			name:        "valid token skips update and retains external controller",
+			data:        map[string][]byte{authTokenKey: []byte("t-external")},
+			wantUpdates: 0,
+		},
+		{
+			name:        "empty token repairs credential without re-owning",
+			data:        map[string][]byte{authTokenKey: {}},
+			wantUpdates: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
+				Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+			}}
+			existing := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      brokerpackage.AuthSecretName,
+					Namespace: testMesheryNamespace,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: "external-secrets.io/v1beta1",
+						Kind:       "ExternalSecret",
+						Name:       "external-nats-auth",
+						UID:        otherUID,
+						Controller: &isController,
+					}},
+				},
+				Data: tc.data,
+			}
+			updateCount := 0
+			base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, existing).Build()
+			c := interceptor.NewClient(base, interceptor.Funcs{
+				Update: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					updateCount++
+					return client.Update(ctx, obj, opts...)
+				},
+			})
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+			if err := r.ensureAuthSecret(ctx, broker); err != nil {
+				t.Fatalf("ensureAuthSecret: %v", err)
+			}
+			if updateCount != tc.wantUpdates {
+				t.Errorf("updateCount = %d, want %d", updateCount, tc.wantUpdates)
+			}
+
+			secret := &corev1.Secret{}
+			key := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace}
+			if err := c.Get(ctx, key, secret); err != nil {
+				t.Fatalf("get %s: %v", brokerpackage.AuthSecretName, err)
+			}
+			if len(secret.Data[authTokenKey]) == 0 {
+				t.Errorf("expected non-empty token on Secret")
+			}
+			if metav1.IsControlledBy(secret, broker) {
+				t.Errorf("Secret must not be re-owned by Broker when already controlled by another controller")
+			}
+			ctrlRef := metav1.GetControllerOf(secret)
+			if ctrlRef == nil || ctrlRef.UID != otherUID {
+				t.Errorf("controller OwnerReference = %+v, want UID %q", ctrlRef, otherUID)
+			}
+		})
+	}
 }
 
 func TestEnsureBrokerRouteSecret(t *testing.T) {
