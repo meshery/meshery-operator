@@ -284,12 +284,6 @@ func (r *BrokerReconciler) checkBrokerHealthStatus(ctx context.Context, baseReso
 	)
 }
 
-// checkBrokerHealth checks if the broker controller is healthy
-func (r *BrokerReconciler) checkBrokerHealth(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
-	_, err := r.checkBrokerHealthStatus(ctx, baseResource)
-	return err
-}
-
 // apiServerHost returns the Kubernetes API server host when a rest.Config is
 // provided, or an empty string otherwise.
 func apiServerHost(cfg *rest.Config) string {
