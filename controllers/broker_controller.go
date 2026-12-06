@@ -58,8 +58,7 @@ const (
 	// brokerFieldManager is the stable Server-Side Apply field manager for all
 	// broker-owned objects. It must not change across releases, or the API
 	// server would treat previously-applied fields as orphaned.
-	brokerFieldManager   = "meshery-operator-broker"
-	cleanupConditionType = "Cleanup"
+	brokerFieldManager = "meshery-operator-broker"
 )
 
 // +kubebuilder:rbac:groups=meshery.io,resources=brokers,verbs=get;list;watch;create;update;patch;delete
@@ -123,7 +122,7 @@ func (r *BrokerReconciler) handleDeletion(ctx context.Context, log logr.Logger, 
 	log.Info("Executing broker finalizers")
 	if err := r.Cleanup(ctx, baseResource); err != nil {
 		log.Error(err, "Failed to cleanup broker")
-		_ = r.updateStatusCondition(ctx, baseResource, cleanupConditionType, v1.ConditionFalse, "CleanupFailed", err.Error())
+		_ = r.updateStatusCondition(ctx, baseResource, "Cleanup", v1.ConditionFalse, "CleanupFailed", err.Error())
 		return ctrl.Result{}, ErrDeleteBroker(err)
 	}
 
@@ -219,14 +218,14 @@ func (r *BrokerReconciler) reconcileBrokerCleanup(ctx context.Context, baseResou
 	retryAfter, err := r.cleanupObsoleteBrokerResources(ctx, baseResource)
 	if err != nil {
 		err = ErrCleanupBroker(baseResource.Namespace, baseResource.Name, err)
-		_ = r.updateStatusCondition(ctx, baseResource, cleanupConditionType, v1.ConditionFalse, "CleanupFailed", err.Error())
+		_ = r.updateStatusCondition(ctx, baseResource, "Cleanup", v1.ConditionFalse, "CleanupFailed", err.Error())
 		return ctrl.Result{}, err
 	}
 	if retryAfter > 0 {
 		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
-	if condition := meta.FindStatusCondition(baseResource.Status.Conditions, cleanupConditionType); condition != nil && condition.Status != v1.ConditionTrue {
-		if err := r.updateStatusCondition(ctx, baseResource, cleanupConditionType, v1.ConditionTrue, "CleanupSucceeded", "No obsolete legacy broker workloads or services remain"); err != nil {
+	if condition := meta.FindStatusCondition(baseResource.Status.Conditions, "Cleanup"); condition != nil && condition.Status != v1.ConditionTrue {
+		if err := r.updateStatusCondition(ctx, baseResource, "Cleanup", v1.ConditionTrue, "CleanupSucceeded", "No obsolete legacy broker workloads or services remain"); err != nil {
 			return ctrl.Result{}, ErrUpdateResource(err)
 		}
 	}

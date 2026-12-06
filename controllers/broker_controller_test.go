@@ -830,40 +830,41 @@ func TestBrokerCleanupFailureRecovery(t *testing.T) {
 	r.Client = interceptor.NewClient(original.(client.WithWatch), interceptor.Funcs{Delete: func(_ context.Context, _ client.WithWatch, o client.Object, _ ...client.DeleteOption) error {
 		return apierrors.NewForbidden(schema.GroupResource{Resource: "statefulsets"}, o.GetName(), nil)
 	}})
-	refreshBroker := func() *v1alpha1.Broker {
-		t.Helper()
-		b := &v1alpha1.Broker{}
-		if err := r.Get(ctx, client.ObjectKeyFromObject(f.broker), b); err != nil {
-			t.Fatal(err)
-		}
-		return b
+	current := &v1alpha1.Broker{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(f.broker), current); err != nil {
+		t.Fatal(err)
 	}
-	assertCleanupStatus := func(status metav1.ConditionStatus, msg string) {
-		t.Helper()
-		condition := meta.FindStatusCondition(refreshBroker().Status.Conditions, "Cleanup")
-		if condition == nil || condition.Status != status {
-			t.Fatal(msg)
-		}
-	}
-
-	current := refreshBroker()
 	result, err := r.reconcileBrokerCleanup(ctx, current)
 	if err == nil || result.RequeueAfter != 0 {
 		t.Fatalf("API errors must be returned for controller backoff; retry=%v err=%v", result.RequeueAfter, err)
 	}
-	assertCleanupStatus(metav1.ConditionFalse, "deletion failure must record a false Cleanup condition")
+	if err := r.Get(ctx, client.ObjectKeyFromObject(f.broker), current); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(current.Status.Conditions, "Cleanup")
+	if condition == nil || condition.Status != metav1.ConditionFalse {
+		t.Fatal("deletion failure must record a false Cleanup condition")
+	}
 	if len(r.Recorder.(*record.FakeRecorder).Events) != 0 {
 		t.Fatal("failed deletion must not record success Events")
 	}
-
 	r.Client = original
-	if _, err := r.reconcileBrokerCleanup(ctx, refreshBroker()); err != nil {
+	if _, err := r.reconcileBrokerCleanup(ctx, current); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := r.reconcileBrokerCleanup(ctx, refreshBroker()); err != nil || result.RequeueAfter != 0 {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(f.broker), current); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := r.reconcileBrokerCleanup(ctx, current); err != nil || result.RequeueAfter != 0 {
 		t.Fatalf("successful cleanup must stop retrying: result=%v err=%v", result, err)
 	}
-	assertCleanupStatus(metav1.ConditionTrue, "successful cleanup must clear the failure condition")
+	if err := r.Get(ctx, client.ObjectKeyFromObject(f.broker), current); err != nil {
+		t.Fatal(err)
+	}
+	condition = meta.FindStatusCondition(current.Status.Conditions, "Cleanup")
+	if condition == nil || condition.Status != metav1.ConditionTrue {
+		t.Fatal("successful cleanup must clear the failure condition")
+	}
 }
 
 // TestEnsureAuthSecret verifies the meshery-nats-auth Secret always holds a
