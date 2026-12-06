@@ -287,9 +287,8 @@ func (r *MeshSyncReconciler) performReconciliation(ctx context.Context, log logr
 	}
 
 	// Check meshsync health
-	if err := r.checkMeshsyncHealth(ctx, baseResource); err != nil {
-		log.Info("Health check failed, will retry in 5 seconds", "error", err)
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
+	if retryAfter, healthErr := r.checkMeshsyncHealthStatus(ctx, baseResource); healthErr != nil {
+		return healthCheckResult(log, retryAfter, healthErr)
 	}
 
 	// Update status to Ready
@@ -310,13 +309,20 @@ func (r *MeshSyncReconciler) deployMeshsyncResources(ctx context.Context, log lo
 	return ctrl.Result{}, nil
 }
 
+func (r *MeshSyncReconciler) checkMeshsyncHealthStatus(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) (time.Duration, error) {
+	return checkWorkloadHealth(
+		func() error { return meshsyncpackage.CheckHealth(ctx, baseResource, r.Client) },
+		func(message string) {
+			_ = r.updateStatusCondition(ctx, baseResource, meshsyncReadyCondition, v1.ConditionFalse, healthCheckFailedReason, message)
+		},
+		meshsyncpackage.ErrMeshsyncReplicasNotReadyCode,
+		true,
+	)
+}
+
 func (r *MeshSyncReconciler) checkMeshsyncHealth(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) error {
-	if err := meshsyncpackage.CheckHealth(ctx, baseResource, r.Client); err != nil {
-		err = ErrCheckHealth(err)
-		_ = r.updateStatusCondition(ctx, baseResource, meshsyncReadyCondition, v1.ConditionFalse, "HealthCheckFailed", err.Error())
-		return err
-	}
-	return nil
+	_, err := r.checkMeshsyncHealthStatus(ctx, baseResource)
+	return err
 }
 
 func (r *MeshSyncReconciler) patchMeshsyncStatus(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
