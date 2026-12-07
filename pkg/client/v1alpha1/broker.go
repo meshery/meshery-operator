@@ -6,6 +6,7 @@ import (
 
 	v1alpha1 "github.com/meshery/meshery-operator/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	types "k8s.io/apimachinery/pkg/types"
 	watch "k8s.io/apimachinery/pkg/watch"
 	rest "k8s.io/client-go/rest"
@@ -30,15 +31,17 @@ type BrokerInterface interface {
 
 // broker implements BrokerInterface
 type broker struct {
-	client rest.Interface
-	ns     string
+	client         rest.Interface
+	parameterCodec runtime.ParameterCodec
+	ns             string
 }
 
 // newBrokers returns a Brokers
 func newBrokers(c *CoreClient, namespace string) *broker {
 	return &broker{
-		client: c.RESTClient(),
-		ns:     namespace,
+		client:         c.RESTClient(),
+		parameterCodec: c.parameterCodec,
+		ns:             namespace,
 	}
 }
 
@@ -49,7 +52,7 @@ func (c *broker) Get(ctx context.Context, name string, opts metav1.GetOptions) (
 		Namespace(c.ns).
 		Resource("brokers").
 		Name(name).
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Do(ctx).
 		Into(result)
 	return
@@ -65,7 +68,7 @@ func (c *broker) List(ctx context.Context, opts metav1.ListOptions) (result *v1a
 	err = c.client.Get().
 		Namespace(c.ns).
 		Resource("brokers").
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Timeout(timeout).
 		Do(ctx).
 		Into(result)
@@ -82,7 +85,7 @@ func (c *broker) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Inte
 	return c.client.Get().
 		Namespace(c.ns).
 		Resource("brokers").
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Timeout(timeout).
 		Watch(ctx)
 }
@@ -93,7 +96,7 @@ func (c *broker) Create(ctx context.Context, broker *v1alpha1.Broker, opts metav
 	err = c.client.Post().
 		Namespace(c.ns).
 		Resource("brokers").
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(broker).
 		Do(ctx).
 		Into(result)
@@ -107,7 +110,7 @@ func (c *broker) Update(ctx context.Context, broker *v1alpha1.Broker, opts metav
 		Namespace(c.ns).
 		Resource("brokers").
 		Name(broker.Name).
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(broker).
 		Do(ctx).
 		Into(result)
@@ -133,7 +136,7 @@ func (c *broker) Patch(ctx context.Context, name string, pt types.PatchType, dat
 		Resource("brokers").
 		Name(name).
 		SubResource(subresources...).
-		VersionedParams(&opts, ParameterCodec).
+		VersionedParams(&opts, resolveParameterCodec(c.parameterCodec)).
 		Body(data).
 		Do(ctx).
 		Into(result)
