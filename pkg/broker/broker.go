@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -33,6 +34,9 @@ type Object interface {
 // be stable across reconciles, so it is managed separately (BuildAuthSecret +
 // the controller's ensure-once logic).
 func GetObjects(m *mesheryv1alpha1.Broker) []Object {
+	if m == nil {
+		return nil
+	}
 	objs := make([]Object, 0, len(natsTemplate))
 	for _, tmpl := range natsTemplate {
 		obj := tmpl.DeepCopyObject().(Object)
@@ -47,7 +51,7 @@ func GetObjects(m *mesheryv1alpha1.Broker) []Object {
 // size never applies a zero-replica StatefulSet that CheckHealth (which
 // expects one ready replica) would report unhealthy forever.
 func desiredReplicas(m *mesheryv1alpha1.Broker) int32 {
-	if m.Spec.Size > 0 {
+	if m != nil && m.Spec.Size > 0 {
 		return m.Spec.Size
 	}
 	return 1
@@ -210,6 +214,9 @@ func BuildAuthSecret(namespace, token string) *corev1.Secret {
 // replica count. It measures availability, which can include replicas from a
 // previous revision during a rollout.
 func CheckHealth(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client) error {
+	if m == nil || c == nil {
+		return ErrGettingBrokerResource(errors.New("broker or client is nil"))
+	}
 	obj := &v1.StatefulSet{}
 	if err := c.Get(ctx, types.NamespacedName{Name: NATSServiceName, Namespace: m.Namespace}, obj); err != nil {
 		return ErrGettingBrokerResource(err)
@@ -225,6 +232,9 @@ func CheckHealth(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client
 // StatefulSetRolloutComplete reports whether every desired replica is ready on
 // the current StatefulSet revision after Kubernetes has observed its spec.
 func StatefulSetRolloutComplete(workload *v1.StatefulSet, replicas int32) bool {
+	if workload == nil {
+		return false
+	}
 	status := workload.Status
 	return workload.DeletionTimestamp == nil && status.ObservedGeneration >= workload.Generation &&
 		status.CurrentRevision != "" && status.CurrentRevision == status.UpdateRevision &&
