@@ -23,6 +23,12 @@ pinned versions - you do not need them on your `PATH`.
   `permissions`). Claude Code rewrites it on every session, so tracking it makes an
   unrelated branch dirty on each run and risks a truncated copy landing in someone
   else's PR. Never re-add it to git.
+- **`.claude/hookify.*.local.md`** are per-developer hookify rules (the plugin only
+  loads that name), git-ignored. The shared guards are the scripts in
+  `.claude/hooks/`, which `settings.json` registers.
+- **Hook scope.** `.claude/hooks/meshkit-errors.sh` fires on non-test Go files under
+  `api/`, `cmd/`, `controllers/`, `helpers/` and `pkg/`. A guard matched against a path
+  this repo does not have can never fire, so check a new guard's path against the tree.
 
 ## Project layout
 

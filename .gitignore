@@ -22,6 +22,12 @@ vendor/
 .DS_Store
 # Per-developer Claude Code settings; shared config lives in .claude/settings.json
 .claude/settings.local.json
+# Per-developer hookify rules (the plugin only loads *.local.md names)
+.claude/hookify.*.local.md
+
+# Python bytecode from .claude/skills scripts
+__pycache__/
+*.pyc
 
 
 # Miscellaneous
