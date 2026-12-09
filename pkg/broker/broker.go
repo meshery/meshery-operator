@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -236,6 +237,9 @@ func StatefulSetRolloutComplete(workload *v1.StatefulSet, replicas int32) bool {
 // the Service spec/status (no TCP dials). Addresses are stored as host:port; the
 // nats:// scheme (and any token) is applied where the endpoint is consumed.
 func GetEndpoint(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client, apiServerURL string) error {
+	if m == nil || c == nil {
+		return ErrGettingBrokerResource(errors.New("broker or client is nil"))
+	}
 	serviceObj := &corev1.Service{}
 	if err := c.Get(ctx, types.NamespacedName{Name: NATSServiceName, Namespace: m.Namespace}, serviceObj); err != nil {
 		return ErrGettingBrokerResource(err)
