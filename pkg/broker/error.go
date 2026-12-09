@@ -17,6 +17,7 @@ limitations under the License.
 package broker
 
 import (
+	"github.com/meshery/meshery-operator/pkg/utils"
 	meshkiterrors "github.com/meshery/meshkit/errors"
 )
 
@@ -34,7 +35,7 @@ const (
 func ErrGettingBrokerResource(err error) error {
 	return meshkiterrors.New(ErrGettingBrokerResourceCode, meshkiterrors.Alert,
 		[]string{"Unable to get a broker-owned resource"},
-		[]string{err.Error()},
+		[]string{utils.ErrorString(err)},
 		[]string{"The broker StatefulSet, Service, or ConfigMap lookup failed"},
 		[]string{"Check the operator RBAC and confirm the resource exists in the broker namespace"})
 }
@@ -43,7 +44,7 @@ func ErrGettingBrokerResource(err error) error {
 func ErrGettingBrokerEndpoint(err error) error {
 	return meshkiterrors.New(ErrGettingBrokerEndpointCode, meshkiterrors.Alert,
 		[]string{"Unable to get the broker endpoint"},
-		[]string{err.Error()},
+		[]string{utils.ErrorString(err)},
 		[]string{"The broker Service is not yet reachable or has no assigned address"},
 		[]string{"Verify the broker Service and its ports; a pending LoadBalancer address resolves on a later reconcile"})
 }
