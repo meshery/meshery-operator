@@ -26,9 +26,10 @@ pinned versions - you do not need them on your `PATH`.
 - **`.claude/hookify.*.local.md`** are per-developer hookify rules (the plugin only
   loads that name), git-ignored. The shared guards are the scripts in
   `.claude/hooks/`, which `settings.json` registers.
-- **Hook scope.** `.claude/hooks/meshkit-errors.sh` fires on non-test Go files under
-  `api/`, `cmd/`, `controllers/`, `helpers/` and `pkg/`. A guard matched against a path
-  this repo does not have can never fire, so check a new guard's path against the tree.
+- **Hook scope.** `.claude/hooks/meshkit-errors.sh` fires on non-test Go files inside
+  this checkout only (it anchors on `$CLAUDE_PROJECT_DIR`), so edits to sibling repos
+  are never blocked. A guard matched against a path this repo does not have can never
+  fire, so check a new guard's path against the tree.
 
 ## Project layout
 

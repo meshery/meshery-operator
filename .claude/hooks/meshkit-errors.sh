@@ -30,8 +30,7 @@
 #
 # Contract: reads the PreToolUse JSON payload on stdin; exits 2 (deny, message
 # shown to the agent) when the edited path is a non-test, non-generated Go file
-# under api/, cmd/, controllers/, helpers/ or pkg/ and
-# the edit adds more ad-hoc-error occurrences than it removes. Anything else
+# inside this checkout ($CLAUDE_PROJECT_DIR) and the edit adds more ad-hoc-error occurrences than it removes. Anything else
 # passes (exit 0).
 set -uo pipefail
 
@@ -45,10 +44,11 @@ case "$tool" in
   Edit | Write | MultiEdit) ;;
   *) exit 0 ;;
 esac
-# This repo has no server/ directory; its Go packages live in these top-level
-# directories. Matching a path that never exists made this guard inert.
+# Anchored to the checkout: a session here also edits sibling repos (../schemas,
+# ../meshery) whose Go code legitimately uses fmt.Errorf.
+[ -n "${CLAUDE_PROJECT_DIR:-}" ] || exit 0
 case "$path" in
-  */api/*.go | */cmd/*.go | */controllers/*.go | */helpers/*.go | */pkg/*.go) ;;
+  "$CLAUDE_PROJECT_DIR"/*.go) ;;
   *) exit 0 ;;
 esac
 # Exclude tests, mocks, and generated sources: these legitimately use fmt/std errors.
