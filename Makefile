@@ -401,30 +401,36 @@ KIND_VERSION ?= v0.32.0
 # A KIND outside LOCALBIN (KIND=/usr/local/bin/kind, say) is the developer's own
 # binary: it is used as supplied, with a note when it does not report
 # KIND_VERSION, and never downloaded over. Only a path inside LOCALBIN is
-# downloaded and kept at the pin. set -e is for GNU make 3.81 (macOS's
-# /usr/bin/make), which ignores .SHELLFLAGS above: there the recipe's status
-# would otherwise be chmod's, which succeeds on an older kind still in place
-# after a failed download.
+# downloaded and kept at the pin. "Inside LOCALBIN" compares kind's directory
+# with LOCALBIN as pwd -P resolves both, so a relative, ./ or symlinked spelling
+# of bin/ still installs and pins, while bin/../kind is outside. $(abspath) is
+# not used because it splits a path containing a space; CDPATH is unset because
+# cd prints the directory it found through it. set -e is for GNU make 3.81
+# (macOS's /usr/bin/make), which ignores .SHELLFLAGS above: there the recipe's
+# status would otherwise be chmod's, which succeeds on an older kind still in
+# place after a failed download.
 .PHONY: kind
 kind: ## Download kind locally (bin/) for the current OS/ARCH if necessary.
 	@{ \
 	set -e ;\
-	case "$(KIND)" in \
-	("$(LOCALBIN)"/*) \
+	unset CDPATH ;\
+	mkdir -p "$(LOCALBIN)" ;\
+	bindir=$$(cd "$(LOCALBIN)" && pwd -P) ;\
+	kinddir=$$(cd "$$(dirname "$(KIND)")" 2>/dev/null && pwd -P) || kinddir= ;\
+	if [ "$$kinddir" = "$$bindir" ]; then \
 		if [ ! -x "$(KIND)" ] || ! "$(KIND)" version 2>/dev/null | grep -qF "$(patsubst v%,%,$(KIND_VERSION))"; then \
 			echo "Installing kind $(KIND_VERSION)" ;\
-			mkdir -p "$(LOCALBIN)" ;\
 			curl -fsSLo "$(KIND)" https://kind.sigs.k8s.io/dl/$(KIND_VERSION)/kind-$(shell go env GOOS)-$(shell go env GOARCH) ;\
 			chmod +x "$(KIND)" ;\
-		fi ;; \
-	(*) \
+		fi ;\
+	else \
 		if [ ! -f "$(KIND)" ] || [ ! -x "$(KIND)" ]; then \
 			echo "$(KIND) is outside $(LOCALBIN) and is not an executable file; fix the override, or unset it to install kind $(KIND_VERSION)" >&2 ;\
 			exit 1 ;\
 		fi ;\
 		"$(KIND)" version 2>/dev/null | grep -qF "$(patsubst v%,%,$(KIND_VERSION))" || \
-			echo "Using $(KIND) as supplied; it does not report the pinned $(KIND_VERSION)" ;; \
-	esac ;\
+			echo "Using $(KIND) as supplied; it does not report the pinned $(KIND_VERSION)" ;\
+	fi ;\
 	}
 
 .PHONY: test-env

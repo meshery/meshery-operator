@@ -822,20 +822,43 @@ const (
 // OS/ARCH suffix is the host's and is left to the recipe.
 const kindDownloadPrefix = "https://kind.sigs.k8s.io/dl/" + kindPin + "/kind-"
 
-// makeKindRun is one `make kind` in the repository root.
+// makeKindRun is one `make kind` and what it did.
 type makeKindRun struct {
 	stdout, stderr string
 	err            error
 	curlCalls      []string
 }
 
-// runMakeKind runs `make kind` against the real Makefile with KIND and LOCALBIN
-// set on the command line, and a curl stand-in first on PATH that records each
-// call and, unless failDownload is set, writes a kind reporting kindPinLine to
-// its -o path without the execute bit - so an executable result shows the
-// recipe's own chmod ran. failDownload makes it fail as curl -f does on a 404,
-// writing nothing.
-func runMakeKind(t *testing.T, localbin, kind string, failDownload bool) makeKindRun {
+// kindCheckout stands in for a checkout that make kind runs in: dir is make's
+// working directory, so a relative KIND resolves against it; localbin is its
+// LOCALBIN, not created yet; outside is an existing directory beside
+// LOCALBIN. Both have a space in their name, as a checkout under macOS
+// ~/Library/Application Support has in its path.
+type kindCheckout struct {
+	dir, localbin, outside string
+}
+
+func newKindCheckout(t *testing.T) kindCheckout {
+	t.Helper()
+	dir := t.TempDir()
+	c := kindCheckout{
+		dir:      dir,
+		localbin: filepath.Join(dir, "local bin"),
+		outside:  filepath.Join(dir, "own kind"),
+	}
+	if err := os.MkdirAll(c.outside, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", c.outside, err)
+	}
+	return c
+}
+
+// runMakeKind runs `make kind` against the real Makefile from c.dir, with
+// LOCALBIN set to c.localbin and KIND to kind on the command line, and a curl
+// stand-in first on PATH that records each call and, unless failDownload is
+// set, writes a kind reporting kindPinLine to its -o path without the execute
+// bit - so an executable result shows the recipe's own chmod ran. failDownload
+// makes it fail as curl -f does on a 404, writing nothing.
+func runMakeKind(t *testing.T, c kindCheckout, kind string, failDownload bool) makeKindRun {
 	t.Helper()
 
 	root, err := filepath.Abs("..")
@@ -867,8 +890,9 @@ printf '#!/bin/sh\necho "%s"\n' "$CURL_STUB_KIND_LINE" > "$out"
 	if failDownload {
 		fail = "1"
 	}
-	cmd := exec.Command("make", "--no-print-directory", "-C", root, "kind",
-		"LOCALBIN="+localbin, "KIND="+kind, "KIND_VERSION="+kindPin)
+	cmd := exec.Command("make", "--no-print-directory", "-f", filepath.Join(root, "Makefile"), "kind",
+		"LOCALBIN="+c.localbin, "KIND="+kind, "KIND_VERSION="+kindPin)
+	cmd.Dir = c.dir
 	// A later PATH entry in Env wins over the inherited one.
 	cmd.Env = append(childMakeEnv(),
 		"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -918,38 +942,47 @@ func writeKind(t *testing.T, path, versionLine string, mode os.FileMode) {
 	}
 }
 
-// kindDirs returns a LOCALBIN that does not exist yet and an existing
-// directory outside it, both with a space in their path, as a checkout under
-// macOS ~/Library/Application Support has.
-func kindDirs(t *testing.T) (localbin, outside string) {
-	t.Helper()
-	dir := t.TempDir()
-	outside = filepath.Join(dir, "own kind")
-	if err := os.MkdirAll(outside, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", outside, err)
-	}
-	return filepath.Join(dir, "local bin"), outside
-}
-
 // TestMakeKindUsesAnOverrideOutsideBinAsSupplied is the regression test for
 // make kind downloading the pinned kind over a KIND the developer pointed at
 // their own binary outside bin/. Such a path is used as supplied: a note when
-// it reports another version, silence at the pin, and never a download.
+// it reports another version, silence at the pin, and never a download. A
+// path that reaches outside bin/ through bin/.. is outside too: inside or
+// outside is decided on resolved directories, not on the path's text, the
+// rule a review comment on the pull request asked make kind to follow.
 func TestMakeKindUsesAnOverrideOutsideBinAsSupplied(t *testing.T) {
 	for _, tc := range []struct {
+		// spell is how KIND names outside/kind; nil names it by its
+		// absolute path.
+		spell             func(c kindCheckout) string
 		name, versionLine string
 		wantNote          bool
 	}{
 		{name: "older version", versionLine: kindOlderLine, wantNote: true},
 		{name: "pinned version", versionLine: kindPinLine, wantNote: false},
+		{
+			name: "older version through LOCALBIN/..", versionLine: kindOlderLine, wantNote: true,
+			spell: func(c kindCheckout) string {
+				return c.localbin + "/../" + filepath.Base(c.outside) + "/kind"
+			},
+		},
+		{
+			name: "older version through a relative bin/..", versionLine: kindOlderLine, wantNote: true,
+			spell: func(c kindCheckout) string {
+				return filepath.Base(c.localbin) + "/../" + filepath.Base(c.outside) + "/kind"
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			localbin, outside := kindDirs(t)
-			kind := filepath.Join(outside, "kind")
-			writeKind(t, kind, tc.versionLine, 0o755)
-			before := readFile(t, kind)
+			c := newKindCheckout(t)
+			path := filepath.Join(c.outside, "kind")
+			writeKind(t, path, tc.versionLine, 0o755)
+			before := readFile(t, path)
+			kind := path
+			if tc.spell != nil {
+				kind = tc.spell(c)
+			}
 
-			run := runMakeKind(t, localbin, kind, false)
+			run := runMakeKind(t, c, kind, false)
 
 			if run.err != nil {
 				t.Fatalf("make kind failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
@@ -961,13 +994,13 @@ func TestMakeKindUsesAnOverrideOutsideBinAsSupplied(t *testing.T) {
 			if !tc.wantNote && run.stdout != "" {
 				t.Errorf("stdout = %q, want nothing for a kind at the pin", run.stdout)
 			}
-			if got := readFile(t, kind); got != before {
+			if got := readFile(t, path); got != before {
 				t.Errorf("the supplied kind was rewritten:\n%s", got)
 			}
 			if len(run.curlCalls) != 0 {
 				t.Errorf("curl was called for a supplied kind: %q", run.curlCalls)
 			}
-			if _, err := os.Stat(filepath.Join(localbin, "kind")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(c.localbin, "kind")); !os.IsNotExist(err) {
 				t.Errorf("make kind created a kind in LOCALBIN (stat error %v)", err)
 			}
 		})
@@ -989,8 +1022,8 @@ func TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable(t *testing.T) {
 		{name: "directory", mode: os.ModeDir | 0o755},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			localbin, outside := kindDirs(t)
-			kind := filepath.Join(outside, "kind")
+			c := newKindCheckout(t)
+			kind := filepath.Join(c.outside, "kind")
 			switch {
 			case tc.mode.IsDir():
 				if err := os.Mkdir(kind, tc.mode.Perm()); err != nil {
@@ -1003,12 +1036,12 @@ func TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable(t *testing.T) {
 				writeKind(t, kind, kindOlderLine, tc.mode)
 			}
 
-			run := runMakeKind(t, localbin, kind, false)
+			run := runMakeKind(t, c, kind, false)
 
 			if run.err == nil {
 				t.Fatalf("make kind succeeded, want a failure\nstdout:\n%s", run.stdout)
 			}
-			if want := kind + " is outside " + localbin + " and is not an executable file"; !strings.Contains(run.stderr, want) {
+			if want := kind + " is outside " + c.localbin + " and is not an executable file"; !strings.Contains(run.stderr, want) {
 				t.Errorf("stderr = %q, want it to contain %q", run.stderr, want)
 			}
 			if len(run.curlCalls) != 0 {
@@ -1029,23 +1062,48 @@ func TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable(t *testing.T) {
 
 // TestMakeKindInstallsThePinInsideBin keeps the default path working: a kind
 // in bin/ that is missing or reports another version is downloaded at the pin,
-// as docs/development.md promises for every install target.
+// as docs/development.md promises for every install target. A relative ./ or
+// symlinked spelling of bin/ is still bin/, as the resolved-directory rule in
+// TestMakeKindUsesAnOverrideOutsideBinAsSupplied has it.
 func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 	for _, tc := range []struct {
+		// spell is how KIND names localbin/kind; nil names it by its
+		// absolute path.
+		spell        func(t *testing.T, c kindCheckout) string
 		name         string
 		existingLine string
 	}{
 		{name: "missing kind", existingLine: ""},
 		{name: "older kind", existingLine: kindOlderLine},
+		{
+			name: "older kind spelled ./bin/kind", existingLine: kindOlderLine,
+			spell: func(_ *testing.T, c kindCheckout) string {
+				return "./" + filepath.Base(c.localbin) + "/kind"
+			},
+		},
+		{
+			name: "older kind through a symlink to bin/", existingLine: kindOlderLine,
+			spell: func(t *testing.T, c kindCheckout) string {
+				link := filepath.Join(c.dir, "linked bin")
+				if err := os.Symlink(c.localbin, link); err != nil {
+					t.Fatalf("symlink %s: %v", link, err)
+				}
+				return filepath.Join(link, "kind")
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			localbin, _ := kindDirs(t)
-			kind := filepath.Join(localbin, "kind")
+			c := newKindCheckout(t)
+			path := filepath.Join(c.localbin, "kind")
 			if tc.existingLine != "" {
-				writeKind(t, kind, tc.existingLine, 0o755)
+				writeKind(t, path, tc.existingLine, 0o755)
+			}
+			kind := path
+			if tc.spell != nil {
+				kind = tc.spell(t, c)
 			}
 
-			run := runMakeKind(t, localbin, kind, false)
+			run := runMakeKind(t, c, kind, false)
 
 			if run.err != nil {
 				t.Fatalf("make kind failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
@@ -1053,7 +1111,7 @@ func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 			if len(run.curlCalls) != 1 || !strings.Contains(run.curlCalls[0], kind+" "+kindDownloadPrefix) {
 				t.Errorf("curl calls = %q, want one download of %s* to %s", run.curlCalls, kindDownloadPrefix, kind)
 			}
-			out, err := exec.Command(kind, "version").Output()
+			out, err := exec.Command(path, "version").Output()
 			if err != nil {
 				t.Fatalf("running the installed kind: %v", err)
 			}
@@ -1068,11 +1126,11 @@ func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 // kind in bin/: make kind must fail rather than exit 0 with the older kind
 // still in place.
 func TestMakeKindFailsWhenTheDownloadFails(t *testing.T) {
-	localbin, _ := kindDirs(t)
-	kind := filepath.Join(localbin, "kind")
+	c := newKindCheckout(t)
+	kind := filepath.Join(c.localbin, "kind")
 	writeKind(t, kind, kindOlderLine, 0o755)
 
-	run := runMakeKind(t, localbin, kind, true)
+	run := runMakeKind(t, c, kind, true)
 
 	if run.err == nil {
 		t.Fatalf("make kind succeeded after a failed download\nstdout:\n%s", run.stdout)
