@@ -830,9 +830,10 @@ type makeKindRun struct {
 }
 
 // curlCall is one call of the curl stand-in: the path it was told to write
-// with -o, as given, and the URL it fetched.
+// with -o, as given, the URL it fetched, and what was at that path when curl
+// was called: "file" (a regular file), "link", "other" or "none".
 type curlCall struct {
-	out, url string
+	out, url, found string
 }
 
 // kindCheckout stands in for a checkout that make kind runs in: dir is make's
@@ -895,7 +896,12 @@ while [ $# -gt 0 ]; do
 	(*) url="$1"; shift ;;
 	esac
 done
-printf '%s\t%s\n' "$out" "$url" >> "$CURL_STUB_LOG"
+if [ -L "$out" ]; then found=link
+elif [ -f "$out" ]; then found=file
+elif [ -e "$out" ]; then found=other
+else found=none
+fi
+printf '%s\t%s\t%s\n' "$out" "$url" "$found" >> "$CURL_STUB_LOG"
 case "$CURL_STUB_DOWNLOAD" in
 (not-found)
 	echo "curl: (22) The requested URL returned error: 404" >&2
@@ -931,8 +937,11 @@ printf '#!/bin/sh\necho "%s"\n' "$CURL_STUB_KIND_LINE" > "$out"
 	}
 	if body, err := os.ReadFile(curlLog); err == nil {
 		for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
-			out, url, _ := strings.Cut(line, "\t")
-			run.curlCalls = append(run.curlCalls, curlCall{out: out, url: url})
+			fields := strings.SplitN(line, "\t", 3)
+			if len(fields) != 3 {
+				t.Fatalf("curl log line %q has %d fields, want 3", line, len(fields))
+			}
+			run.curlCalls = append(run.curlCalls, curlCall{out: fields[0], url: fields[1], found: fields[2]})
 		}
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("reading curl log: %v", err)
@@ -993,9 +1002,12 @@ func resolvedDir(t *testing.T, dir string) string {
 }
 
 // assertDownloadedBesideKind fails the test unless run made one download of
-// the pinned kind, to a file other than kind in c.localbin. A file of its own
-// beside kind makes moving it over kind a rename within one directory, and
-// means curl never opens kind, which may be a link to the developer's file.
+// the pinned kind, to a file other than kind in c.localbin that was already a
+// regular file when curl was called. A file of its own beside kind makes
+// moving it over kind a rename within one directory, and means curl never
+// opens kind, which may be a link to the developer's file. The file existing
+// before curl runs shows make created it for the download: a name left for
+// curl to create is one a link could already occupy, which curl would follow.
 func assertDownloadedBesideKind(t *testing.T, c kindCheckout, run makeKindRun) {
 	t.Helper()
 	if len(run.curlCalls) != 1 || !strings.HasPrefix(run.curlCalls[0].url, kindDownloadPrefix) {
@@ -1008,18 +1020,21 @@ func assertDownloadedBesideKind(t *testing.T, c kindCheckout, run makeKindRun) {
 	if resolvedDir(t, filepath.Dir(download)) != resolvedDir(t, c.localbin) || filepath.Base(download) == "kind" {
 		t.Errorf("curl wrote to %s, want a file other than kind in %s", run.curlCalls[0].out, c.localbin)
 	}
+	if found := run.curlCalls[0].found; found != "file" {
+		t.Errorf("curl was handed %s with %s at that path, want a regular file make created for the download", run.curlCalls[0].out, found)
+	}
 }
 
 // assertPinnedKindAt fails the test unless path is a regular file, not a
-// link, that runs and reports kindPinLine.
+// link, with mode 755, that runs and reports kindPinLine.
 func assertPinnedKindAt(t *testing.T, path string) {
 	t.Helper()
 	info, err := os.Lstat(path)
 	if err != nil {
 		t.Fatalf("stat %s: %v", path, err)
 	}
-	if !info.Mode().IsRegular() {
-		t.Errorf("%s is %v after the install, want a regular file", path, info.Mode())
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+		t.Errorf("%s is %v after the install, want a regular file with mode 755", path, info.Mode())
 	}
 	out, err := exec.Command(path, "version").Output()
 	if err != nil {
