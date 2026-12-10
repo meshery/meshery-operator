@@ -122,3 +122,31 @@ func TestErrCleanupBroker(t *testing.T) {
 func TestErrAuthSecretMissingToken(t *testing.T) {
 	assertMeshkitError(t, ErrAuthSecretMissingToken("meshery", "meshery-nats-auth"), ErrAuthSecretMissingTokenCode, "meshery/meshery-nats-auth contains an empty or missing auth token")
 }
+
+func TestErrConstructorsHandleNilError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code string
+	}{
+		{name: "ErrGetMeshsync", err: ErrGetMeshsync(nil), code: ErrGetMeshsyncCode},
+		{name: "ErrCreateMeshsync", err: ErrCreateMeshsync(nil), code: ErrCreateMeshsyncCode},
+		{name: "ErrDeleteMeshsync", err: ErrDeleteMeshsync(nil), code: ErrDeleteMeshsyncCode},
+		{name: "ErrReconcileMeshsync", err: ErrReconcileMeshsync(nil), code: ErrReconcileMeshsyncCode},
+		{name: "ErrGetBroker", err: ErrGetBroker(nil), code: ErrGetBrokerCode},
+		{name: "ErrCreateBroker", err: ErrCreateBroker(nil), code: ErrCreateBrokerCode},
+		{name: "ErrDeleteBroker", err: ErrDeleteBroker(nil), code: ErrDeleteBrokerCode},
+		{name: "ErrReconcileBroker", err: ErrReconcileBroker(nil), code: ErrReconcileBrokerCode},
+		{name: "ErrReconcileCR", err: ErrReconcileCR(nil), code: ErrReconcileCRCode},
+		{name: "ErrCheckHealth", err: ErrCheckHealth(nil), code: ErrCheckHealthCode},
+		{name: "ErrGetEndpoint", err: ErrGetEndpoint(nil), code: ErrGetEndpointCode},
+		{name: "ErrUpdateResource", err: ErrUpdateResource(nil), code: ErrUpdateResourceCode},
+		{name: "ErrMarshal", err: ErrMarshal(nil), code: ErrMarshalCode},
+		{name: "ErrCleanupBroker", err: ErrCleanupBroker("namespace", "broker", nil), code: ErrCleanupBrokerCode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertMeshkitError(t, tc.err, tc.code, "")
+		})
+	}
+}
