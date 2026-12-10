@@ -52,13 +52,32 @@ generated manifests are not stale.
 ## Tool versions
 
 Tool versions are pinned in the Makefile (`KUSTOMIZE_VERSION`,
-`CONTROLLER_TOOLS_VERSION`, `ENVTEST_K8S_VERSION`, `KIND_VERSION`,
-`GOLANGCI_LINT_VERSION`, `OPM_VERSION`). The install targets are version-aware:
-they reinstall a tool when the on-disk binary reports a different version, so
-bumping a pin takes effect on the next `make`.
+`CONTROLLER_TOOLS_VERSION`, `SETUP_ENVTEST_VERSION`, `ENVTEST_K8S_VERSION`,
+`KIND_VERSION`, `GOLANGCI_LINT_VERSION`, `OPM_VERSION`). The install targets are
+version-aware: they reinstall a tool when the on-disk binary reports a different
+version, so bumping a pin takes effect on the next `make`.
 
 `ENVTEST_K8S_VERSION` is kept aligned with the `k8s.io/*` library minor version
 in `go.mod` so the envtest control plane matches the compiled API surface.
+
+## Paths with spaces
+
+The Makefile works from a checkout whose path contains a space, such as a folder
+under macOS `~/Library/Application Support`. Two rules keep it that way when you
+add or edit a recipe:
+
+- **Quote every path built from `LOCALBIN`** or a tool variable (`"$(KUSTOMIZE)"`,
+  `GOBIN="$(LOCALBIN)"`, `--bin-dir "$(LOCALBIN)"`). The shell splits an unquoted
+  one into two words.
+- **Never name such a path as a make target or prerequisite.** Make splits target
+  and prerequisite lists on whitespace, and quotes do not help there. The install
+  targets are phony and create `bin/` themselves for this reason.
+
+CI runs the `Unit tests` and `Generated manifests drift gate` jobs from a
+checkout path containing a space, so breaking either rule in a target they run
+(`manifests`, `generate`, `operator-manifest`, `test` and the tool installs
+behind them) fails them. Other targets, such as `lint`, `crds` and `kind`, are
+not run from such a path in CI.
 
 ## Building and running locally
 
