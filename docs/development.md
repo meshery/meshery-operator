@@ -58,24 +58,19 @@ Tool versions are pinned in the Makefile (`KUSTOMIZE_VERSION`,
 version-aware: they reinstall a tool when the on-disk binary reports a different
 version, so bumping a pin takes effect on the next `make`.
 
-Only `make kind` reads `KIND`. Point it outside `bin/`, such as
-`make kind KIND=/usr/local/bin/kind`, and the target checks that file instead
-of downloading over it: it prints a note when the file does not report
-`KIND_VERSION`, and fails when it is not an executable file. Inside or outside
-is decided on the resolved directory, not the path's text: `KIND=./bin/kind`
-or a path through a symlink to `bin/` is still `bin/` and is kept at the pin,
-while `KIND=bin/../kind` is outside. The e2e targets (`make integration-tests`,
-`make e2e-dev`) run the kind on your `PATH`.
-
-To use your own copy of a Go tool, point its variable outside `bin/`, such as
-`make deploy KUSTOMIZE=/usr/local/bin/kustomize` (likewise `CONTROLLER_GEN`,
-`GOLANGCI_LINT`, `SETUP_ENVTEST`). The install target then uses that file as
-supplied and never deletes or replaces it. It prints a note when the file does
-not report the pinned version, and fails when the path is not an executable
-file, such as a directory. Give an absolute path: `make deploy` and
+To use your own copy of a tool, point its variable outside `bin/`:
+`KUSTOMIZE`, `CONTROLLER_GEN`, `GOLANGCI_LINT`, `SETUP_ENVTEST` or `KIND`, such
+as `make deploy KUSTOMIZE=/usr/local/bin/kustomize` or
+`make kind KIND=/usr/local/bin/kind`. The install target then checks that file
+instead of installing over it, and never deletes or replaces it: it prints a
+note when the file does not report the pinned version, and fails when the path
+is not an executable file, such as a directory. Inside or outside is decided on
+the resolved directory, not the path's text: `./bin/kind` or a path through a
+symlink to `bin/` is still `bin/` and is kept at the pin, while `bin/../kind`
+is outside. Give `KUSTOMIZE` as an absolute path: `make deploy` and
 `make bundle` run kustomize from `config/manager`, where a relative one no
-longer names the file. A path that resolves into `bin/` is the pinned install,
-not your own copy.
+longer names the file. Only `make kind` reads `KIND`; the e2e targets
+(`make integration-tests`, `make e2e-dev`) run the kind on your `PATH`.
 
 `ENVTEST_K8S_VERSION` is kept aligned with the `k8s.io/*` library minor version
 in `go.mod` so the envtest control plane matches the compiled API surface.
@@ -96,8 +91,9 @@ add or edit a recipe:
 CI runs the `Unit tests` and `Generated manifests drift gate` jobs from a
 checkout path containing a space, so breaking either rule in a target they run
 (`manifests`, `generate`, `operator-manifest`, `test` and the tool installs
-behind them) fails them. The `Unit tests` job also runs `make kind`, through
-the [Makefile tool target tests](testing.md#makefile-tool-targets) in
+behind them) fails them. The `Unit tests` job also runs `make kind` and
+`make kustomize`, through the
+[Makefile tool target tests](testing.md#makefile-tool-targets) in
 `hack/sync_downstream_test.go`. Other targets, such as `lint` and `crds`, are
 not run from such a path in CI.
 
