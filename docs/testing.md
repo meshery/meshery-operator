@@ -167,19 +167,30 @@ and refresh command are in
 
 ## Makefile tool targets
 
-`hack/sync_downstream_test.go` also runs `make kind` against the real
-Makefile from a temporary directory that stands in for a checkout, with
-`LOCALBIN` and `KIND` pointed inside it under names that have a space, and a
-`curl` stand-in first on `PATH` that records each call. It asserts that a
-`KIND` outside `LOCALBIN` is used as supplied (a note when it reports another
-version, an error when it is not an executable file, never a download), that a
-missing or older kind inside `LOCALBIN` is downloaded at the pin, that a
-relative, `./` or symlinked spelling of `LOCALBIN` counts as inside while a
-path through `LOCALBIN/..` counts as outside, and that a failed download fails
-the target. The tests pass their own
-`KIND_VERSION`, so a pin bump never touches them. They need `make` but no
-network, and they drop an enclosing make's `MAKEFLAGS`, so an option such as
-`make -i test` cannot change how each case's make runs.
+`hack/sync_downstream_test.go` also runs two tool targets against the real
+Makefile, with `LOCALBIN` and the tool's own variable pointed into a temporary
+directory under names that have a space. They drop an enclosing make's
+`MAKEFLAGS`, so an option such as `make -i test` cannot change how each case's
+make runs, and they pass their own pinned version, so a pin bump never touches
+them. They need `make` and `go` but no network.
+
+- **`make kind`** runs from a temporary directory that stands in for a
+  checkout, with a `curl` stand-in first on `PATH` that records each call. The
+  tests assert that a `KIND` outside `LOCALBIN` is used as supplied (a note when
+  it reports another version, an error when it is not an executable file, never
+  a download), that a missing or older kind inside `LOCALBIN` is downloaded at
+  the pin, that a relative, `./` or symlinked spelling of `LOCALBIN` counts as
+  inside while a path through `LOCALBIN/..` counts as outside, and that a failed
+  download fails the target.
+- **`make kustomize`** covers the `go-install-versioned` macro behind every Go
+  tool install target (`kustomize`, `controller-gen`, `golangci-lint`,
+  `setup-envtest`), with a `go` stand-in first on `PATH` that records each
+  `go install` and installs nothing. The tests assert that a `KUSTOMIZE` outside
+  `LOCALBIN` is used as supplied and never deleted or installed over (a note
+  when it reports another version, silence at the pin, and the same when the
+  path is spelled through `LOCALBIN/..`), and that a missing file, a file
+  without the execute bit and a directory each fail with a message naming the
+  path.
 
 ## Conventions
 

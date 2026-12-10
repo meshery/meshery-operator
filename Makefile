@@ -301,11 +301,13 @@ SETUP_ENVTEST_VERSION ?= v0.24.1
 # A tool path overridden to somewhere outside LOCALBIN (KUSTOMIZE=..., say) is
 # the developer's own binary: go install can only write into LOCALBIN, so the
 # macro must never delete or replace it. It is used as supplied, with a note
-# when it does not report the pinned version. "Inside LOCALBIN" compares the
-# tool's directory with LOCALBIN as pwd -P resolves both, so a relative, ./ or
-# symlinked spelling of bin/ still installs and pins, while bin/../tool is
-# outside. $(abspath) is not used because it splits a path containing a space;
-# CDPATH is unset because cd prints the directory it found through it.
+# when it does not report the pinned version. It must be a regular file, since
+# test -x alone passes a directory (a searchable one). "Inside LOCALBIN"
+# compares the tool's directory with LOCALBIN as pwd -P resolves both, so a
+# relative, ./ or symlinked spelling of bin/ still installs and pins, while
+# bin/../tool is outside. $(abspath) is not used because it splits a path
+# containing a space; CDPATH is unset because cd prints the directory it found
+# through it.
 # $(1)=binary path  $(2)=version string  $(3)=`go install` package@version
 # $(4)=version-probe command, its binary path double-quoted by the caller
 define go-install-versioned
@@ -327,7 +329,7 @@ if [ "$$tooldir" = "$$bindir" ]; then \
 		test -x "$(1)" ;\
 	fi ;\
 else \
-	if [ ! -x "$(1)" ]; then \
+	if [ ! -f "$(1)" ] || [ ! -x "$(1)" ]; then \
 		echo "$(1) is outside $(LOCALBIN) and is not an executable file; fix the override, or unset it to install $(3)" >&2 ;\
 		exit 1 ;\
 	fi ;\

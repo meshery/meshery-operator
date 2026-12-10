@@ -71,7 +71,10 @@ To use your own copy of a Go tool, point its variable outside `bin/`, such as
 `make deploy KUSTOMIZE=/usr/local/bin/kustomize` (likewise `CONTROLLER_GEN`,
 `GOLANGCI_LINT`, `SETUP_ENVTEST`). The install target then uses that file as
 supplied and never deletes or replaces it. It prints a note when the file does
-not report the pinned version, and fails when the file is not executable.
+not report the pinned version, and fails when the path is not an executable
+file, such as a directory. A relative path counts from the checkout root, and
+one that resolves into `bin/` (`bin/kustomize`, `./bin/kustomize`) is the
+pinned install, not your own copy.
 
 `ENVTEST_K8S_VERSION` is kept aligned with the `k8s.io/*` library minor version
 in `go.mod` so the envtest control plane matches the compiled API surface.
