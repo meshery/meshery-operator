@@ -2,8 +2,9 @@
 
 The operator is tested in three tiers. The unit and envtest tiers run in CI on
 every PR and gate merges; the kind e2e tier validates the full lifecycle. The
-release-time scripts in `hack/` are covered separately - see
-[Release scripts](#release-scripts-hack).
+release-time scripts in `hack/` and the Makefile's tool targets are covered
+separately - see [Release scripts](#release-scripts-hack) and
+[Makefile tool targets](#makefile-tool-targets).
 
 ## 1. Unit (fast, no cluster)
 
@@ -119,7 +120,9 @@ paths, which was harmless while the directory held only shell scripts and
 unlinted - so the exclusion is gone. `gosec`'s path-and-subprocess rules
 (`G204`, `G301`, `G302`, `G304`, `G306`, `G703`) are excluded for **`hack`'s own
 test files only** (`^hack/.*_test\.go$`): copying a fixture tree into
-`t.TempDir()` and shelling out to the real script is what this harness is for.
+`t.TempDir()` and shelling out to the real script, and running the real
+Makefile with stand-in tools under `t.TempDir()`, is what these harnesses are
+for.
 The scope is deliberately not a bare `_test.go` - that matches every suite in the
 repo and would quietly stop `gosec` reporting these rules in `controllers/`,
 `api/` and `pkg/` as well. Those suites, and all shipped code, still fail the
@@ -156,6 +159,22 @@ non-template file under `install/kubernetes/helm/meshery-operator/`, a rule
 chosen to be independent of what the stamp happens to touch; the exact file list
 and refresh command are in
 [`hack/testdata/meshery/README.md`](../hack/testdata/meshery/README.md).
+
+## Makefile tool targets
+
+`hack/sync_downstream_test.go` also runs `make kind` against the real
+Makefile from a temporary directory that stands in for a checkout, with
+`LOCALBIN` and `KIND` pointed inside it under names that have a space, and a
+`curl` stand-in first on `PATH` that records each call. It asserts that a
+`KIND` outside `LOCALBIN` is used as supplied (a note when it reports another
+version, an error when it is not an executable file, never a download), that a
+missing or older kind inside `LOCALBIN` is downloaded at the pin, that a
+relative, `./` or symlinked spelling of `LOCALBIN` counts as inside while a
+path through `LOCALBIN/..` counts as outside, and that a failed download fails
+the target. The tests pass their own
+`KIND_VERSION`, so a pin bump never touches them. They need `make` but no
+network, and they drop an enclosing make's `MAKEFLAGS`, so an option such as
+`make -i test` cannot change how each case's make runs.
 
 ## Conventions
 
