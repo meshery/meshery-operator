@@ -87,7 +87,7 @@ jobs:
           # build would otherwise overwrite the released image.
           tags: |
             type=raw,value=${{env.RELEASE_CHANNEL}}-{{sha}}
-            type=semver,pattern={{version}},value=${{env.GIT_STRIPPED_VERSION}},enable=${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+            type=semver,pattern={{version}},value=${{env.GIT_STRIPPED_VERSION}},enable=${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release-ver != 'v') }}
             type=raw,value=${{env.RELEASE_CHANNEL}}-{{tag}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=raw,value=${{env.RELEASE_CHANNEL}}-latest
 
