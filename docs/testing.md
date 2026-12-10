@@ -180,8 +180,11 @@ them. They need `make` and `go` but no network.
   it reports another version, an error when it is not an executable file, never
   a download), that a missing or older kind inside `LOCALBIN` is downloaded at
   the pin, that a relative, `./` or symlinked spelling of `LOCALBIN` counts as
-  inside while a path through `LOCALBIN/..` counts as outside, and that a failed
-  download fails the target.
+  inside while a path through `LOCALBIN/..` counts as outside, that a
+  `LOCALBIN/kind` symlink is replaced without writing to the file it points to,
+  that a failed download (a 404, or a transfer cut off partway) fails the target
+  and keeps the older kind with no partial file left in `LOCALBIN`, and that a
+  directory at `LOCALBIN/kind` fails the target untouched.
 - **`make kustomize`** covers the `go-install-versioned` macro behind every Go
   tool install target (`kustomize`, `controller-gen`, `golangci-lint`,
   `setup-envtest`), with a `go` stand-in first on `PATH` that records each

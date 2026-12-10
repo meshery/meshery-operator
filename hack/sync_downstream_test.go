@@ -852,13 +852,26 @@ func newKindCheckout(t *testing.T) kindCheckout {
 	return c
 }
 
+// kindDownload is how the curl stand-in answers make kind's download.
+type kindDownload string
+
+const (
+	downloadCompletes kindDownload = ""
+	// downloadNotFound fails as curl -f does on a 404, writing nothing.
+	downloadNotFound kindDownload = "not-found"
+	// downloadCutOff fails partway, as a dropped connection or an interrupted
+	// transfer does: the first bytes of the kind reach the -o path before curl
+	// exits. Its message is curl's own from such a run of make kind.
+	downloadCutOff kindDownload = "cut-off"
+)
+
 // runMakeKind runs `make kind` against the real Makefile from c.dir, with
 // LOCALBIN set to c.localbin and KIND to kind on the command line, and a curl
-// stand-in first on PATH that records each call and, unless failDownload is
-// set, writes a kind reporting kindPinLine to its -o path without the execute
-// bit - so an executable result shows the recipe's own chmod ran. failDownload
-// makes it fail as curl -f does on a 404, writing nothing.
-func runMakeKind(t *testing.T, c kindCheckout, kind string, failDownload bool) makeKindRun {
+// stand-in first on PATH that records each call and answers as download says.
+// A completed download writes a kind reporting kindPinLine to the -o path
+// without the execute bit, so an executable result shows the recipe's own
+// chmod ran.
+func runMakeKind(t *testing.T, c kindCheckout, kind string, download kindDownload) makeKindRun {
 	t.Helper()
 
 	root, err := filepath.Abs("..")
@@ -869,10 +882,6 @@ func runMakeKind(t *testing.T, c kindCheckout, kind string, failDownload bool) m
 	curlLog := filepath.Join(stubs, "curl.log")
 	writeFile(t, filepath.Join(stubs, "curl"), `#!/bin/sh
 printf '%s\n' "$*" >> "$CURL_STUB_LOG"
-if [ -n "$CURL_STUB_FAIL" ]; then
-	echo "curl: (22) The requested URL returned error: 404" >&2
-	exit 22
-fi
 out=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -880,16 +889,21 @@ while [ $# -gt 0 ]; do
 	(*) shift ;;
 	esac
 done
+case "$CURL_STUB_DOWNLOAD" in
+(not-found)
+	echo "curl: (22) The requested URL returned error: 404" >&2
+	exit 22 ;;
+(cut-off)
+	printf '#!/bin/sh\necho "kind v0' > "$out"
+	echo "curl: (28) Operation timed out after 1762 milliseconds with 418359 out of 9964754 bytes received" >&2
+	exit 28 ;;
+esac
 printf '#!/bin/sh\necho "%s"\n' "$CURL_STUB_KIND_LINE" > "$out"
 `)
 	if err := os.Chmod(filepath.Join(stubs, "curl"), 0o755); err != nil {
 		t.Fatalf("chmod curl stand-in: %v", err)
 	}
 
-	fail := ""
-	if failDownload {
-		fail = "1"
-	}
 	cmd := exec.Command("make", "--no-print-directory", "-f", filepath.Join(root, "Makefile"), "kind",
 		"LOCALBIN="+c.localbin, "KIND="+kind, "KIND_VERSION="+kindPin)
 	cmd.Dir = c.dir
@@ -897,7 +911,7 @@ printf '#!/bin/sh\necho "%s"\n' "$CURL_STUB_KIND_LINE" > "$out"
 	cmd.Env = append(childMakeEnv(),
 		"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"CURL_STUB_LOG="+curlLog,
-		"CURL_STUB_FAIL="+fail,
+		"CURL_STUB_DOWNLOAD="+string(download),
 		"CURL_STUB_KIND_LINE="+kindPinLine,
 	)
 	var stdout, stderr bytes.Buffer
@@ -942,6 +956,39 @@ func writeKind(t *testing.T, path, versionLine string, mode os.FileMode) {
 	}
 }
 
+// linkOwnKind writes an older kind at c.outside/kind, as a developer's own
+// kind installed elsewhere, and makes c.localbin/kind a symlink to it. It
+// returns the linked file's path.
+func linkOwnKind(t *testing.T, c kindCheckout) string {
+	t.Helper()
+	own := filepath.Join(c.outside, "kind")
+	writeKind(t, own, kindOlderLine, 0o755)
+	if err := os.MkdirAll(c.localbin, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", c.localbin, err)
+	}
+	if err := os.Symlink(own, filepath.Join(c.localbin, "kind")); err != nil {
+		t.Fatalf("symlink %s: %v", filepath.Join(c.localbin, "kind"), err)
+	}
+	return own
+}
+
+// assertOnlyKindIn fails the test when dir holds anything besides kind, such as
+// a download make kind left behind.
+func assertOnlyKindIn(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading %s: %v", dir, err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if len(names) != 1 || names[0] != "kind" {
+		t.Errorf("%s holds %q, want only kind", dir, names)
+	}
+}
+
 // TestMakeKindUsesAnOverrideOutsideBinAsSupplied is the regression test for
 // make kind downloading the pinned kind over a KIND the developer pointed at
 // their own binary outside bin/. Such a path is used as supplied: a note when
@@ -981,7 +1028,7 @@ func TestMakeKindUsesAnOverrideOutsideBinAsSupplied(t *testing.T) {
 				kind = tc.spell(c)
 			}
 
-			run := runMakeKind(t, c, kind, false)
+			run := runMakeKind(t, c, kind, downloadCompletes)
 
 			if run.err != nil {
 				t.Fatalf("make kind failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
@@ -1035,7 +1082,7 @@ func TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable(t *testing.T) {
 				writeKind(t, kind, kindOlderLine, tc.mode)
 			}
 
-			run := runMakeKind(t, c, kind, false)
+			run := runMakeKind(t, c, kind, downloadCompletes)
 
 			if run.err == nil {
 				t.Fatalf("make kind succeeded, want a failure\nstdout:\n%s", run.stdout)
@@ -1063,7 +1110,10 @@ func TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable(t *testing.T) {
 // in bin/ that is missing or reports another version is downloaded at the pin,
 // as docs/development.md promises for every install target. A relative ./ or
 // symlinked spelling of bin/ is still bin/, as the resolved-directory rule in
-// TestMakeKindUsesAnOverrideOutsideBinAsSupplied has it.
+// TestMakeKindUsesAnOverrideOutsideBinAsSupplied has it. A bin/kind that is a
+// symlink to the developer's own kind elsewhere is the regression case for
+// make kind writing the download through the link into that file: the link is
+// replaced by the pinned kind and the file it pointed to is left as it was.
 func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 	for _, tc := range []struct {
 		// spell is how KIND names localbin/kind; nil names it by its
@@ -1071,6 +1121,9 @@ func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 		spell        func(t *testing.T, c kindCheckout) string
 		name         string
 		existingLine string
+		// linked makes localbin/kind a symlink to an older kind outside
+		// it instead of writing existingLine there.
+		linked bool
 	}{
 		{name: "missing kind", existingLine: ""},
 		{name: "older kind", existingLine: kindOlderLine},
@@ -1090,11 +1143,17 @@ func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 				return filepath.Join(link, "kind")
 			},
 		},
+		{name: "bin/kind a symlink to the developer's older kind", linked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newKindCheckout(t)
 			path := filepath.Join(c.localbin, "kind")
-			if tc.existingLine != "" {
+			own, ownBefore := "", ""
+			switch {
+			case tc.linked:
+				own = linkOwnKind(t, c)
+				ownBefore = readFile(t, own)
+			case tc.existingLine != "":
 				writeKind(t, path, tc.existingLine, 0o755)
 			}
 			kind := path
@@ -1102,13 +1161,20 @@ func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 				kind = tc.spell(t, c)
 			}
 
-			run := runMakeKind(t, c, kind, false)
+			run := runMakeKind(t, c, kind, downloadCompletes)
 
 			if run.err != nil {
 				t.Fatalf("make kind failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
 			}
-			if len(run.curlCalls) != 1 || !strings.Contains(run.curlCalls[0], kind+" "+kindDownloadPrefix) {
-				t.Errorf("curl calls = %q, want one download of %s* to %s", run.curlCalls, kindDownloadPrefix, kind)
+			if len(run.curlCalls) != 1 || !strings.Contains(run.curlCalls[0], " "+kindDownloadPrefix) {
+				t.Errorf("curl calls = %q, want one download of %s*", run.curlCalls, kindDownloadPrefix)
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				t.Fatalf("stat bin/kind: %v", err)
+			}
+			if !info.Mode().IsRegular() {
+				t.Errorf("bin/kind is %v after the install, want a regular file", info.Mode())
 			}
 			out, err := exec.Command(path, "version").Output()
 			if err != nil {
@@ -1117,25 +1183,112 @@ func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 			if got := strings.TrimSpace(string(out)); got != kindPinLine {
 				t.Errorf("installed kind reports %q, want %q", got, kindPinLine)
 			}
+			if tc.linked && readFile(t, own) != ownBefore {
+				t.Errorf("the developer's kind that bin/kind linked to was rewritten:\n%s", readFile(t, own))
+			}
+			assertOnlyKindIn(t, c.localbin)
 		})
 	}
 }
 
 // TestMakeKindFailsWhenTheDownloadFails covers a failed download over an older
-// kind in bin/: make kind must fail rather than exit 0 with the older kind
-// still in place.
+// kind in bin/, as a regular file or as a symlink to the developer's own kind:
+// make kind fails rather than exit 0, the older kind (and a link and the file
+// it points to) stays exactly as it was, and no partial download is left in
+// bin/. A transfer cut off partway is the case that wrote part of the new kind
+// over the older one when curl wrote to bin/kind itself.
 func TestMakeKindFailsWhenTheDownloadFails(t *testing.T) {
-	c := newKindCheckout(t)
-	kind := filepath.Join(c.localbin, "kind")
-	writeKind(t, kind, kindOlderLine, 0o755)
+	for _, tc := range []struct {
+		name     string
+		download kindDownload
+		linked   bool
+	}{
+		{name: "404 over an older kind", download: downloadNotFound},
+		{name: "404 over a symlink to the developer's older kind", download: downloadNotFound, linked: true},
+		{name: "transfer cut off over an older kind", download: downloadCutOff},
+		{name: "transfer cut off over a symlink to the developer's older kind", download: downloadCutOff, linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKindCheckout(t)
+			kind := filepath.Join(c.localbin, "kind")
+			older := kind
+			if tc.linked {
+				older = linkOwnKind(t, c)
+			} else {
+				writeKind(t, kind, kindOlderLine, 0o755)
+			}
+			before := readFile(t, older)
 
-	run := runMakeKind(t, c, kind, true)
+			run := runMakeKind(t, c, kind, tc.download)
 
-	if run.err == nil {
-		t.Fatalf("make kind succeeded after a failed download\nstdout:\n%s", run.stdout)
+			if run.err == nil {
+				t.Fatalf("make kind succeeded after a failed download\nstdout:\n%s", run.stdout)
+			}
+			if len(run.curlCalls) != 1 {
+				t.Errorf("curl calls = %q, want one download attempt", run.curlCalls)
+			}
+			if tc.linked {
+				if target, err := os.Readlink(kind); err != nil || target != older {
+					t.Errorf("bin/kind no longer links to %s (link %q, error %v)", older, target, err)
+				}
+			}
+			if got := readFile(t, older); got != before {
+				t.Errorf("the older kind was rewritten:\n%s", got)
+			}
+			assertOnlyKindIn(t, c.localbin)
+		})
 	}
-	if len(run.curlCalls) != 1 {
-		t.Errorf("curl calls = %q, want one download attempt", run.curlCalls)
+}
+
+// TestMakeKindRefusesADirectoryAtBinKind keeps a directory at bin/kind, or a
+// symlink there to one, failing make kind without touching it, as it did when
+// curl could not write to that path: moving the download onto a directory
+// would put it inside the directory and succeed.
+func TestMakeKindRefusesADirectoryAtBinKind(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		linked bool
+	}{
+		{name: "directory"},
+		{name: "symlink to a directory", linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKindCheckout(t)
+			kind := filepath.Join(c.localbin, "kind")
+			dir := kind
+			if tc.linked {
+				dir = filepath.Join(c.outside, "tools")
+			}
+			writeFile(t, filepath.Join(dir, "note"), "keep\n")
+			if tc.linked {
+				if err := os.MkdirAll(c.localbin, 0o755); err != nil {
+					t.Fatalf("mkdir %s: %v", c.localbin, err)
+				}
+				if err := os.Symlink(dir, kind); err != nil {
+					t.Fatalf("symlink %s: %v", kind, err)
+				}
+			}
+
+			run := runMakeKind(t, c, kind, downloadCompletes)
+
+			if run.err == nil {
+				t.Fatalf("make kind succeeded with a directory at bin/kind\nstdout:\n%s", run.stdout)
+			}
+			if want := kind + " is a directory; remove it to install kind " + kindPin; !strings.Contains(run.stderr, want) {
+				t.Errorf("stderr = %q, want it to contain %q", run.stderr, want)
+			}
+			if len(run.curlCalls) != 0 {
+				t.Errorf("curl was called for a directory at bin/kind: %q", run.curlCalls)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("reading %s: %v", dir, err)
+			}
+			if len(entries) != 1 || entries[0].Name() != "note" {
+				t.Errorf("%s holds %v, want only note", dir, entries)
+			}
+			assertOnlyKindIn(t, c.localbin)
+		})
 	}
 }
 
