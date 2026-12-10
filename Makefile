@@ -435,10 +435,13 @@ KIND_VERSION ?= v0.32.0
 # a transfer cut off partway or interrupted would leave a partial binary where
 # the older kind was. mv replaces the link itself, and rename is atomic within
 # one directory. The EXIT trap removes the temporary file when a step fails or
-# make is interrupted. A directory at KIND (or a link to one) is refused, since
-# mv would move the download into it. set -e is for GNU make 3.81 (macOS's
-# /usr/bin/make), which ignores .SHELLFLAGS above: without it, a transfer cut
-# off partway would still be moved into place and the recipe would succeed.
+# make is interrupted. The INT trap turns Ctrl-C into an exit, because bash 3.2
+# (macOS's /bin/bash) run by make skips the EXIT trap when Ctrl-C ends the
+# recipe and would leave the partial download behind. A directory at KIND (or
+# a link to one) is refused, since mv would move the download into it. set -e
+# is for GNU make 3.81 (macOS's /usr/bin/make), which ignores .SHELLFLAGS
+# above: without it, a transfer cut off partway would still be moved into
+# place and the recipe would succeed.
 .PHONY: kind
 kind: ## Download kind locally (bin/) for the current OS/ARCH if necessary.
 	@{ \
@@ -456,6 +459,7 @@ kind: ## Download kind locally (bin/) for the current OS/ARCH if necessary.
 			echo "Installing kind $(KIND_VERSION)" ;\
 			download="$(KIND).$$$$.download" ;\
 			trap 'rm -f "$$download"' EXIT ;\
+			trap 'exit 130' INT ;\
 			curl -fsSLo "$$download" https://kind.sigs.k8s.io/dl/$(KIND_VERSION)/kind-$(shell go env GOOS)-$(shell go env GOARCH) ;\
 			chmod +x "$$download" ;\
 			mv -f "$$download" "$(KIND)" ;\
