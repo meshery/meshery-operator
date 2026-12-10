@@ -17,6 +17,8 @@ Every build/test/lint workflow is Makefile-driven (`make help` for the full
 categorized list). The Makefile installs `controller-gen`, `kustomize`, `setup-envtest`,
 `kind`, `golangci-lint`, and `opm` on demand into `./bin` at pinned versions - none need
 to be on `PATH`. Go version is pinned in `go.mod` (CI resolves it via `go-version-file`).
+The Makefile works from a checkout path containing a space; keep recipes that way
+([docs/development.md § Paths with spaces](docs/development.md#paths-with-spaces)).
 
 | Command | Purpose |
 |---|---|
