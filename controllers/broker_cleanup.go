@@ -43,7 +43,7 @@ const (
 // The result distinguishes slow migration polling from fast deletion confirmation;
 // zero means no migration cleanup remains.
 func (r *BrokerReconciler) cleanupObsoleteBrokerResources(ctx context.Context, broker *mesheryv1alpha1.Broker) (time.Duration, error) {
-	if r == nil || broker == nil || broker.DeletionTimestamp != nil || broker.UID == "" {
+	if broker == nil || broker.DeletionTimestamp != nil || broker.UID == "" {
 		return 0, nil
 	}
 	obsolete, err := r.legacyBrokerChildren(ctx, broker)

@@ -25,13 +25,8 @@ import (
 
 func TestCleanupObsoleteBrokerResourcesNilGuards(t *testing.T) {
 	ctx := context.Background()
-
-	var nilReconciler *BrokerReconciler
-	if requeue, err := nilReconciler.cleanupObsoleteBrokerResources(ctx, &mesheryv1alpha1.Broker{}); err != nil || requeue != 0 {
-		t.Fatalf("expected (0, nil) for nil reconciler, got (%v, %v)", requeue, err)
-	}
-
 	r := &BrokerReconciler{}
+
 	if requeue, err := r.cleanupObsoleteBrokerResources(ctx, nil); err != nil || requeue != 0 {
 		t.Fatalf("expected (0, nil) for nil broker, got (%v, %v)", requeue, err)
 	}
