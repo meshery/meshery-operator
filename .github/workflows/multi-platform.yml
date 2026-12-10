@@ -42,6 +42,11 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          # A manual run given a version builds that tag, not the branch it
+          # was started from, so the version tag holds the released code. An
+          # empty ref keeps the default: the commit that triggered the run.
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.release-ver != 'v' && github.event.inputs.release-ver || '' }}
 
       - name: Identify Release Values
         # workflow_dispatch supplies these values as inputs; derive them from
@@ -77,9 +82,12 @@ jobs:
           images: ${{ secrets.IMAGE_NAME }}
           flavor: |
             latest=false
+          # The bare version tag (for example 1.0.6) is what the operator
+          # manifests deploy, so only a release build may push it. A master
+          # build would otherwise overwrite the released image.
           tags: |
             type=raw,value=${{env.RELEASE_CHANNEL}}-{{sha}}
-            type=semver,pattern={{version}},value=${{env.GIT_STRIPPED_VERSION}}
+            type=semver,pattern={{version}},value=${{env.GIT_STRIPPED_VERSION}},enable=${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
             type=raw,value=${{env.RELEASE_CHANNEL}}-{{tag}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=raw,value=${{env.RELEASE_CHANNEL}}-latest
 
