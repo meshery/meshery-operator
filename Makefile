@@ -401,9 +401,10 @@ KIND_VERSION ?= v0.32.0
 # A KIND outside LOCALBIN (KIND=/usr/local/bin/kind, say) is the developer's own
 # binary: it is used as supplied, with a note when it does not report
 # KIND_VERSION, and never downloaded over. Only a path inside LOCALBIN is
-# downloaded and kept at the pin. set -e makes a failed download fail the
-# target: otherwise the recipe's status is chmod's, which succeeds on an older
-# kind still in place.
+# downloaded and kept at the pin. set -e is for GNU make 3.81 (macOS's
+# /usr/bin/make), which ignores .SHELLFLAGS above: there the recipe's status
+# would otherwise be chmod's, which succeeds on an older kind still in place
+# after a failed download.
 .PHONY: kind
 kind: ## Download kind locally (bin/) for the current OS/ARCH if necessary.
 	@{ \
