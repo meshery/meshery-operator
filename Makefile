@@ -418,7 +418,7 @@ kind: ## Download kind locally (bin/) for the current OS/ARCH if necessary.
 			chmod +x "$(KIND)" ;\
 		fi ;; \
 	(*) \
-		if [ ! -x "$(KIND)" ]; then \
+		if [ ! -f "$(KIND)" ] || [ ! -x "$(KIND)" ]; then \
 			echo "$(KIND) is outside $(LOCALBIN) and is not an executable file; fix the override, or unset it to install kind $(KIND_VERSION)" >&2 ;\
 			exit 1 ;\
 		fi ;\

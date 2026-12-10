@@ -975,22 +975,32 @@ func TestMakeKindUsesAnOverrideOutsideBinAsSupplied(t *testing.T) {
 }
 
 // TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable covers the error
-// half of the same rule: a KIND outside bin/ that is missing or not executable
-// fails make kind with a message naming the path, instead of being downloaded
-// into.
+// half of the same rule: a KIND outside bin/ that is missing, not executable,
+// or a directory (which test -x accepts when it is searchable) fails make kind
+// with a message naming the path, instead of being downloaded into or passed
+// off as a kind.
 func TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		create bool
+		name string
+		mode os.FileMode // 0 leaves the path missing
 	}{
-		{name: "missing file", create: false},
-		{name: "file without the execute bit", create: true},
+		{name: "missing file", mode: 0},
+		{name: "file without the execute bit", mode: 0o644},
+		{name: "directory", mode: os.ModeDir | 0o755},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			localbin, outside := kindDirs(t)
 			kind := filepath.Join(outside, "kind")
-			if tc.create {
-				writeKind(t, kind, kindOlderLine, 0o644)
+			switch {
+			case tc.mode.IsDir():
+				if err := os.Mkdir(kind, tc.mode.Perm()); err != nil {
+					t.Fatalf("mkdir %s: %v", kind, err)
+				}
+				if err := os.Chmod(kind, tc.mode.Perm()); err != nil {
+					t.Fatalf("chmod %s: %v", kind, err)
+				}
+			case tc.mode != 0:
+				writeKind(t, kind, kindOlderLine, tc.mode)
 			}
 
 			run := runMakeKind(t, localbin, kind, false)
@@ -1006,12 +1016,12 @@ func TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable(t *testing.T) {
 			}
 			info, err := os.Stat(kind)
 			switch {
-			case !tc.create && !os.IsNotExist(err):
+			case tc.mode == 0 && !os.IsNotExist(err):
 				t.Errorf("make kind created the missing override (stat error %v)", err)
-			case tc.create && err != nil:
-				t.Errorf("the supplied kind is gone: %v", err)
-			case tc.create && info.Mode().Perm() != 0o644:
-				t.Errorf("the supplied kind's mode changed to %v", info.Mode().Perm())
+			case tc.mode != 0 && err != nil:
+				t.Errorf("the supplied path is gone: %v", err)
+			case tc.mode != 0 && info.Mode()&(os.ModeDir|os.ModePerm) != tc.mode:
+				t.Errorf("the supplied path's mode changed from %v to %v", tc.mode, info.Mode())
 			}
 		})
 	}

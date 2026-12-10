@@ -60,7 +60,7 @@ version, so bumping a pin takes effect on the next `make`.
 Only `make kind` reads `KIND`. Point it outside `bin/`, such as
 `make kind KIND=/usr/local/bin/kind`, and the target checks that file instead
 of downloading over it: it prints a note when the file does not report
-`KIND_VERSION`, and fails when the file is not executable. The e2e targets
+`KIND_VERSION`, and fails when it is not an executable file. The e2e targets
 (`make integration-tests`, `make e2e-dev`) run the kind on your `PATH`.
 
 `ENVTEST_K8S_VERSION` is kept aligned with the `k8s.io/*` library minor version
