@@ -947,8 +947,7 @@ func writeKind(t *testing.T, path, versionLine string, mode os.FileMode) {
 // their own binary outside bin/. Such a path is used as supplied: a note when
 // it reports another version, silence at the pin, and never a download. A
 // path that reaches outside bin/ through bin/.. is outside too: inside or
-// outside is decided on resolved directories, not on the path's text, the
-// rule a review comment on the pull request asked make kind to follow.
+// outside is decided on resolved directories, not on the path's text.
 func TestMakeKindUsesAnOverrideOutsideBinAsSupplied(t *testing.T) {
 	for _, tc := range []struct {
 		// spell is how KIND names outside/kind; nil names it by its
