@@ -4,6 +4,9 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# make's kustomize target uses a KUSTOMIZE set outside bin/ as supplied and
+# installs nothing into bin/ then, so this script must follow the same override.
+KUSTOMIZE="${KUSTOMIZE:-$PROJECT_ROOT/bin/kustomize}"
 CLUSTER_NAME="operator-integration-test-cluster"
 OPERATOR_NAMESPACE="meshery"
 OPERATOR_IMAGE="meshery/meshery-operator:integration-test"
@@ -574,7 +577,7 @@ meshery/meshsync:$MESHSYNC_DEFAULT"
   # Set the image in temporary config
   echo "Setting operator image to: $OPERATOR_IMAGE"
   cd "$TEMP_CONFIG_DIR/manager" 
-  "$PROJECT_ROOT/bin/kustomize" edit set image meshery/meshery-operator="$OPERATOR_IMAGE"
+  "$KUSTOMIZE" edit set image meshery/meshery-operator="$OPERATOR_IMAGE"
   
   # Set imagePullPolicy to Never for integration tests (image is loaded into
   # kind cluster). Match on the key, not on a specific value: the committed
@@ -592,7 +595,7 @@ meshery/meshsync:$MESHSYNC_DEFAULT"
   
   # Build and deploy using temporary config
   make manifests kustomize
-  "$PROJECT_ROOT/bin/kustomize" build "$TEMP_CONFIG_DIR/default" | kubectl apply -f -
+  "$KUSTOMIZE" build "$TEMP_CONFIG_DIR/default" | kubectl apply -f -
   
   # Clean up temporary directory
   rm -rf "$TEMP_CONFIG_DIR"
