@@ -199,8 +199,7 @@ error-util: ## Assign/update MeshKit error codes and regenerate the error refere
 
 .PHONY: test
 test: manifests generate fmt vet test-env ## Run tests.
-	KUBEBUILDER_ASSETS="$$("$(SETUP_ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
-		go test --short ./... -race -coverprofile=coverage.txt -covermode=atomic
+	$(ENVTEST_ENV) go test --short ./... -race -coverprofile=coverage.txt -covermode=atomic
 
 ##@ Build
 
@@ -393,7 +392,7 @@ catalog-push: ## Push a catalog image.
 
 .PHONY: coverage
 coverage: test-env ## Run tests and write an HTML coverage report to cover.html.
-	go test -v ./... -coverprofile cover.out
+	$(ENVTEST_ENV) go test -v ./... -coverprofile cover.out
 	go tool cover -html=cover.out -o cover.html
 
 KIND ?= $(LOCALBIN)/kind
@@ -436,6 +435,12 @@ kind: ## Download kind locally (bin/) for the current OS/ARCH if necessary.
 .PHONY: test-env
 test-env: setup-envtest ## Provision the envtest control-plane binaries used by `make test` and `make coverage`.
 	"$(SETUP_ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)"
+
+# ENVTEST_ENV prefixes every go test run that includes the envtest suites in
+# controllers/ and pkg/broker/. Without KUBEBUILDER_ASSETS, envtest looks for
+# kube-apiserver and etcd in /usr/local/kubebuilder/bin, which a fresh machine
+# does not have, so each suite fails in BeforeSuite.
+ENVTEST_ENV = KUBEBUILDER_ASSETS="$$("$(SETUP_ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)"
 
 ##@ Integration Tests
 

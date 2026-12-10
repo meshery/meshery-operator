@@ -8,6 +8,8 @@
 
 #coverage file 
 coverage.txt
+# HTML report written by make coverage (its cover.out matches *.out below)
+cover.html
 # Test binary, built with `go test -c`
 *.test
 

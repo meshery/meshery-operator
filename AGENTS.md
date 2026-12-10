@@ -25,7 +25,7 @@ The Makefile works from a checkout path containing a space; keep recipes that wa
 | `make build` | Compile `cmd/main.go` into `bin/manager`. |
 | `make test` | `manifests generate fmt vet`, then unit + envtest suites (auto-resolves `KUBEBUILDER_ASSETS` via `setup-envtest`). |
 | `go test ./pkg/...` | Just the fast unit tests (resource builders, pure helpers) - no control plane. |
-| `go test ./controllers/... ./pkg/broker/...` | Just the Ginkgo/Gomega envtest suites. |
+| `go test ./controllers/... ./pkg/broker/...` | Just the Ginkgo/Gomega envtest suites. Needs `KUBEBUILDER_ASSETS` set as `make test` sets it, or `BeforeSuite` fails ([docs/testing.md](docs/testing.md#2-integration-envtest)). |
 | `go test ./pkg/broker/... -run TestXxx` | Run a single Go test. |
 | `make lint` / `make lint-fix` | Run / auto-fix `golangci-lint`. |
 | `make manifests generate` | Regenerate CRDs, the RBAC `ClusterRole`, and `zz_generated.deepcopy.go` from `+kubebuilder` markers. **Required after any API type or marker change** - CI fails on drift. |

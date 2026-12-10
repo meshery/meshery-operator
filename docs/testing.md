@@ -26,12 +26,15 @@ There is **no kubelet**, so Pods never actually run - tests that need health or
 endpoint behavior drive workload `.status` explicitly via the status subresource.
 
 ```bash
-make test    # resolves KUBEBUILDER_ASSETS via setup-envtest, then runs unit + envtest
+make test      # resolves KUBEBUILDER_ASSETS via setup-envtest, then runs unit + envtest
+make coverage  # the same suites with -v, then writes an HTML report to cover.html
 ```
 
-`make test` downloads the control-plane binaries for `ENVTEST_K8S_VERSION` into
-`./bin` and exports `KUBEBUILDER_ASSETS` automatically - no hard-coded,
-arch-specific asset path, so it works on arm64/macOS and amd64/Linux alike.
+Both targets download the control-plane binaries for `ENVTEST_K8S_VERSION` into
+`./bin` and export `KUBEBUILDER_ASSETS` automatically - no hard-coded,
+arch-specific asset path, so they work on arm64/macOS and amd64/Linux alike. A
+bare `go test` of `controllers/` or `pkg/broker/` without `KUBEBUILDER_ASSETS`
+fails in `BeforeSuite`, because envtest then looks in `/usr/local/kubebuilder/bin`.
 
 Because envtest has no kubelet, any test resource you create must still be valid
 to the apiserver. For example, a `StatefulSet`/`Deployment` pod template must
