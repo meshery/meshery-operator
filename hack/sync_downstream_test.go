@@ -826,7 +826,13 @@ const kindDownloadPrefix = "https://kind.sigs.k8s.io/dl/" + kindPin + "/kind-"
 type makeKindRun struct {
 	stdout, stderr string
 	err            error
-	curlCalls      []string
+	curlCalls      []curlCall
+}
+
+// curlCall is one call of the curl stand-in: the path it was told to write
+// with -o, as given, and the URL it fetched.
+type curlCall struct {
+	out, url string
 }
 
 // kindCheckout stands in for a checkout that make kind runs in: dir is make's
@@ -881,14 +887,15 @@ func runMakeKind(t *testing.T, c kindCheckout, kind string, download kindDownloa
 	stubs := t.TempDir()
 	curlLog := filepath.Join(stubs, "curl.log")
 	writeFile(t, filepath.Join(stubs, "curl"), `#!/bin/sh
-printf '%s\n' "$*" >> "$CURL_STUB_LOG"
-out=
+out= url=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	(-*o) out="$2"; shift 2 ;;
-	(*) shift ;;
+	(-*) shift ;;
+	(*) url="$1"; shift ;;
 	esac
 done
+printf '%s\t%s\n' "$out" "$url" >> "$CURL_STUB_LOG"
 case "$CURL_STUB_DOWNLOAD" in
 (not-found)
 	echo "curl: (22) The requested URL returned error: 404" >&2
@@ -923,7 +930,10 @@ printf '#!/bin/sh\necho "%s"\n' "$CURL_STUB_KIND_LINE" > "$out"
 		t.Fatalf("running make: %v", run.err)
 	}
 	if body, err := os.ReadFile(curlLog); err == nil {
-		run.curlCalls = strings.Split(strings.TrimSpace(string(body)), "\n")
+		for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+			out, url, _ := strings.Cut(line, "\t")
+			run.curlCalls = append(run.curlCalls, curlCall{out: out, url: url})
+		}
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("reading curl log: %v", err)
 	}
@@ -970,6 +980,54 @@ func linkOwnKind(t *testing.T, c kindCheckout) string {
 		t.Fatalf("symlink %s: %v", filepath.Join(c.localbin, "kind"), err)
 	}
 	return own
+}
+
+// resolvedDir is dir with every symlink in it resolved, as pwd -P gives it.
+func resolvedDir(t *testing.T, dir string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("resolving %s: %v", dir, err)
+	}
+	return resolved
+}
+
+// assertDownloadedBesideKind fails the test unless run made one download of
+// the pinned kind, to a file other than kind in c.localbin. A file of its own
+// beside kind makes moving it over kind a rename within one directory, and
+// means curl never opens kind, which may be a link to the developer's file.
+func assertDownloadedBesideKind(t *testing.T, c kindCheckout, run makeKindRun) {
+	t.Helper()
+	if len(run.curlCalls) != 1 || !strings.HasPrefix(run.curlCalls[0].url, kindDownloadPrefix) {
+		t.Fatalf("curl calls = %q, want one download of %s*", run.curlCalls, kindDownloadPrefix)
+	}
+	download := run.curlCalls[0].out
+	if !filepath.IsAbs(download) {
+		download = filepath.Join(c.dir, download)
+	}
+	if resolvedDir(t, filepath.Dir(download)) != resolvedDir(t, c.localbin) || filepath.Base(download) == "kind" {
+		t.Errorf("curl wrote to %s, want a file other than kind in %s", run.curlCalls[0].out, c.localbin)
+	}
+}
+
+// assertPinnedKindAt fails the test unless path is a regular file, not a
+// link, that runs and reports kindPinLine.
+func assertPinnedKindAt(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Errorf("%s is %v after the install, want a regular file", path, info.Mode())
+	}
+	out, err := exec.Command(path, "version").Output()
+	if err != nil {
+		t.Fatalf("running the installed kind: %v", err)
+	}
+	if got := strings.TrimSpace(string(out)); got != kindPinLine {
+		t.Errorf("installed kind reports %q, want %q", got, kindPinLine)
+	}
 }
 
 // assertOnlyKindIn fails the test when dir holds anything besides kind, such as
@@ -1166,23 +1224,8 @@ func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
 			if run.err != nil {
 				t.Fatalf("make kind failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
 			}
-			if len(run.curlCalls) != 1 || !strings.Contains(run.curlCalls[0], " "+kindDownloadPrefix) {
-				t.Errorf("curl calls = %q, want one download of %s*", run.curlCalls, kindDownloadPrefix)
-			}
-			info, err := os.Lstat(path)
-			if err != nil {
-				t.Fatalf("stat bin/kind: %v", err)
-			}
-			if !info.Mode().IsRegular() {
-				t.Errorf("bin/kind is %v after the install, want a regular file", info.Mode())
-			}
-			out, err := exec.Command(path, "version").Output()
-			if err != nil {
-				t.Fatalf("running the installed kind: %v", err)
-			}
-			if got := strings.TrimSpace(string(out)); got != kindPinLine {
-				t.Errorf("installed kind reports %q, want %q", got, kindPinLine)
-			}
+			assertDownloadedBesideKind(t, c, run)
+			assertPinnedKindAt(t, path)
 			if tc.linked && readFile(t, own) != ownBefore {
 				t.Errorf("the developer's kind that bin/kind linked to was rewritten:\n%s", readFile(t, own))
 			}
