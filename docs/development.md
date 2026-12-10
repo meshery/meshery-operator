@@ -39,7 +39,7 @@ The project uses the Kubebuilder **`go.kubebuilder.io/v4`** layout (see
 | `make build` | `go build` the manager into `bin/manager` (from `cmd/main.go`). |
 | `make run` | Run the manager against your current kube-context. |
 | `make test` | `manifests generate fmt vet` then unit + envtest with `KUBEBUILDER_ASSETS` resolved by `setup-envtest`. |
-| `make coverage` | The same suites with `-v` and the same `KUBEBUILDER_ASSETS`, then an HTML report in `cover.html`. |
+| `make coverage` | The same `manifests generate fmt vet` steps and suites as `make test`, with `-v`, then an HTML report in `cover.html`. |
 | `make lint` / `make lint-fix` | Run `golangci-lint` (installed into `bin/`). |
 | `make install` / `make deploy` | Apply the CRDs / full operator to the current cluster. |
 | `make docker-build IMG=...` | Build the manager image. |

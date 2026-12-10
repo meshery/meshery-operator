@@ -390,8 +390,10 @@ catalog-build: opm ## Build a catalog image.
 catalog-push: ## Push a catalog image.
 	$(MAKE) docker-push IMG=$(CATALOG_IMG)
 
+# coverage takes test's prerequisites so both measure the same generated code:
+# the envtest suites load the CRDs in config/crd/bases, which manifests rewrites.
 .PHONY: coverage
-coverage: test-env ## Run tests and write an HTML coverage report to cover.html.
+coverage: manifests generate fmt vet test-env ## Run tests and write an HTML coverage report to cover.html.
 	$(ENVTEST_ENV) go test -v ./... -coverprofile cover.out
 	go tool cover -html=cover.out -o cover.html
 

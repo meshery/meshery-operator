@@ -29,7 +29,7 @@ endpoint behavior drive workload `.status` explicitly via the status subresource
 
 ```bash
 make test      # resolves KUBEBUILDER_ASSETS via setup-envtest, then runs unit + envtest
-make coverage  # the same suites with -v, then writes an HTML report to cover.html
+make coverage  # make test's generation steps and suites with -v, then an HTML report in cover.html
 ```
 
 Both targets download the control-plane binaries for `ENVTEST_K8S_VERSION` into
