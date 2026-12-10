@@ -67,6 +67,12 @@ or a path through a symlink to `bin/` is still `bin/` and is kept at the pin,
 while `KIND=bin/../kind` is outside. The e2e targets (`make integration-tests`,
 `make e2e-dev`) run the kind on your `PATH`.
 
+To use your own copy of a Go tool, point its variable outside `bin/`, such as
+`make deploy KUSTOMIZE=/usr/local/bin/kustomize` (likewise `CONTROLLER_GEN`,
+`GOLANGCI_LINT`, `SETUP_ENVTEST`). The install target then uses that file as
+supplied and never deletes or replaces it. It prints a note when the file does
+not report the pinned version, and fails when the file is not executable.
+
 `ENVTEST_K8S_VERSION` is kept aligned with the `k8s.io/*` library minor version
 in `go.mod` so the envtest control plane matches the compiled API surface.
 

@@ -298,22 +298,36 @@ SETUP_ENVTEST_VERSION ?= v0.24.1
 # re-installing when the on-disk binary reports a different version. The plain
 # binary path (no version suffix) is kept so consumers like
 # integration-tests/main.sh can reference $(LOCALBIN)/<tool> directly.
+# A tool path overridden to somewhere outside LOCALBIN (KUSTOMIZE=..., say) is
+# the developer's own binary: go install can only write into LOCALBIN, so the
+# macro must never delete or replace it. It is used as supplied, with a note
+# when it does not report the pinned version.
 # $(1)=binary path  $(2)=version string  $(3)=`go install` package@version
 # $(4)=version-probe command, its binary path double-quoted by the caller
 define go-install-versioned
 @{ \
 set -e ;\
-if [ ! -x "$(1)" ] || ! $(4) 2>/dev/null | grep -qF "$(patsubst v%,%,$(2))"; then \
-	echo "Installing $(3)" ;\
-	mkdir -p "$(LOCALBIN)" ;\
-	rm -f "$(1)" ;\
-	for attempt in 1 2 3; do \
-		if GOBIN="$(LOCALBIN)" go install $(3); then break; fi ;\
-		echo "go install $(3) failed (attempt $$attempt/3); retrying..." ;\
-		sleep $$((attempt * 10)) ;\
-	done ;\
-	test -x "$(1)" ;\
-fi ;\
+case "$(1)" in \
+("$(LOCALBIN)"/*) \
+	if [ ! -x "$(1)" ] || ! $(4) 2>/dev/null | grep -qF "$(patsubst v%,%,$(2))"; then \
+		echo "Installing $(3)" ;\
+		mkdir -p "$(LOCALBIN)" ;\
+		rm -f "$(1)" ;\
+		for attempt in 1 2 3; do \
+			if GOBIN="$(LOCALBIN)" go install $(3); then break; fi ;\
+			echo "go install $(3) failed (attempt $$attempt/3); retrying..." ;\
+			sleep $$((attempt * 10)) ;\
+		done ;\
+		test -x "$(1)" ;\
+	fi ;; \
+(*) \
+	if [ ! -x "$(1)" ]; then \
+		echo "$(1) is outside $(LOCALBIN) and is not an executable file; fix the override, or unset it to install $(3)" >&2 ;\
+		exit 1 ;\
+	fi ;\
+	$(4) 2>/dev/null | grep -qF "$(patsubst v%,%,$(2))" || \
+		echo "Using $(1) as supplied; it does not report the pinned $(2)" ;; \
+esac ;\
 }
 endef
 
