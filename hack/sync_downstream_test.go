@@ -1,7 +1,8 @@
-// Package hack holds tests for the release-time scripts in this directory.
-// They are exercised through `go test ./...` (and therefore `make test` and CI)
-// rather than a separate shell harness, so the release plumbing is covered by
-// the same gate as the operator's Go code.
+// Package hack holds tests for the release-time scripts in this directory and
+// for the Makefile's tool targets. They are exercised through `go test ./...`
+// (and therefore `make test` and CI) rather than a separate shell harness, so
+// the build and release plumbing is covered by the same gate as the operator's
+// Go code.
 package hack
 
 import (

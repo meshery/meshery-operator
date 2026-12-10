@@ -2,8 +2,9 @@
 
 The operator is tested in three tiers. The unit and envtest tiers run in CI on
 every PR and gate merges; the kind e2e tier validates the full lifecycle. The
-release-time scripts in `hack/` are covered separately - see
-[Release scripts](#release-scripts-hack).
+release-time scripts in `hack/` and the Makefile's tool targets are covered
+separately - see [Release scripts](#release-scripts-hack) and
+[Makefile tool targets](#makefile-tool-targets).
 
 ## 1. Unit (fast, no cluster)
 
@@ -156,6 +157,19 @@ non-template file under `install/kubernetes/helm/meshery-operator/`, a rule
 chosen to be independent of what the stamp happens to touch; the exact file list
 and refresh command are in
 [`hack/testdata/meshery/README.md`](../hack/testdata/meshery/README.md).
+
+## Makefile tool targets
+
+`hack/makefile_test.go` runs `make kind` against the real Makefile, with
+`LOCALBIN` and `KIND` pointed into a temporary directory whose path has a space,
+and a `curl` stand-in first on `PATH` that records each call. It asserts that a
+`KIND` outside `LOCALBIN` is used as supplied (a note when it reports another
+version, an error when it is not executable, never a download), that a missing
+or older kind inside `LOCALBIN` is downloaded at the pin, and that a failed
+download fails the target. The tests pass their own `KIND_VERSION`, so a pin
+bump never touches them. They need `make` but no network, and they drop an
+enclosing make's `MAKEFLAGS`, so an option such as `make -i test` cannot change
+how each case's make runs.
 
 ## Conventions
 

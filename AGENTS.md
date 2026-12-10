@@ -72,7 +72,8 @@ Three tiers: unit (`go test ./pkg/...`), envtest (`make test`), and kind e2e
 (`make integration-tests`). The release scripts in `hack/` are covered by Go tests in
 that same directory (`go test ./hack/...`), driven against a fixture copy of
 meshery/meshery's chart tree - refresh `hack/testdata/` when that chart's shape
-changes. New behavior gets a case added to the existing suite file
+changes. `hack/makefile_test.go` runs Makefile tool targets (`make kind`) with a
+stand-in `curl`. New behavior gets a case added to the existing suite file
 for its package, not a new test file. envtest caveats and e2e knobs: [docs/testing.md](docs/testing.md).
 
 ## Identifier Naming Conventions

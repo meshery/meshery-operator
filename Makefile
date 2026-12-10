@@ -398,13 +398,32 @@ coverage: test-env ## Run tests and write an HTML coverage report to cover.html.
 
 KIND ?= $(LOCALBIN)/kind
 KIND_VERSION ?= v0.32.0
+# A KIND outside LOCALBIN (KIND=/usr/local/bin/kind, say) is the developer's own
+# binary: it is used as supplied, with a note when it does not report
+# KIND_VERSION, and never downloaded over. Only a path inside LOCALBIN is
+# downloaded and kept at the pin. set -e makes a failed download fail the
+# target: otherwise the recipe's status is chmod's, which succeeds on an older
+# kind still in place.
 .PHONY: kind
 kind: ## Download kind locally (bin/) for the current OS/ARCH if necessary.
-	@test -x "$(KIND)" && "$(KIND)" version 2>/dev/null | grep -qF "$(patsubst v%,%,$(KIND_VERSION))" || { \
-		echo "Installing kind $(KIND_VERSION)" ;\
-		mkdir -p "$(LOCALBIN)" ;\
-		curl -fsSLo "$(KIND)" https://kind.sigs.k8s.io/dl/$(KIND_VERSION)/kind-$(shell go env GOOS)-$(shell go env GOARCH) ;\
-		chmod +x "$(KIND)" ;\
+	@{ \
+	set -e ;\
+	case "$(KIND)" in \
+	("$(LOCALBIN)"/*) \
+		if [ ! -x "$(KIND)" ] || ! "$(KIND)" version 2>/dev/null | grep -qF "$(patsubst v%,%,$(KIND_VERSION))"; then \
+			echo "Installing kind $(KIND_VERSION)" ;\
+			mkdir -p "$(LOCALBIN)" ;\
+			curl -fsSLo "$(KIND)" https://kind.sigs.k8s.io/dl/$(KIND_VERSION)/kind-$(shell go env GOOS)-$(shell go env GOARCH) ;\
+			chmod +x "$(KIND)" ;\
+		fi ;; \
+	(*) \
+		if [ ! -x "$(KIND)" ]; then \
+			echo "$(KIND) is outside $(LOCALBIN) and is not an executable file; fix the override, or unset it to install kind $(KIND_VERSION)" >&2 ;\
+			exit 1 ;\
+		fi ;\
+		"$(KIND)" version 2>/dev/null | grep -qF "$(patsubst v%,%,$(KIND_VERSION))" || \
+			echo "Using $(KIND) as supplied; it does not report the pinned $(KIND_VERSION)" ;; \
+	esac ;\
 	}
 
 .PHONY: test-env
