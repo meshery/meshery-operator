@@ -9,13 +9,15 @@ separately - see [Release scripts](#release-scripts-hack) and
 ## 1. Unit (fast, no cluster)
 
 Table tests for the resource builders (`pkg/broker`, `pkg/meshsync`) and pure
-helpers. No control plane required. `pkg/meshsync` also checks the rendered
+helpers. No control plane required: the `-skip` below leaves out `TestAPIs`,
+the entry point of `pkg/broker`'s envtest suite (tier 2), which fails without
+`KUBEBUILDER_ASSETS`. `pkg/meshsync` also checks the rendered
 install manifest (`config/manifests/default.yaml`) against the MeshSync
 ServiceAccount contract: the env var, ServiceAccount, read-only ClusterRole and
 binding must agree, and the operator's role must stay wildcard-free.
 
 ```bash
-go test ./pkg/...
+go test ./pkg/... -skip '^TestAPIs$'
 ```
 
 ## 2. Integration (`envtest`)

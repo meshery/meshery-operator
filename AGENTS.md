@@ -24,7 +24,7 @@ The Makefile works from a checkout path containing a space; keep recipes that wa
 |---|---|
 | `make build` | Compile `cmd/main.go` into `bin/manager`. |
 | `make test` | `manifests generate fmt vet`, then unit + envtest suites (auto-resolves `KUBEBUILDER_ASSETS` via `setup-envtest`). |
-| `go test ./pkg/...` | Just the fast unit tests (resource builders, pure helpers) - no control plane. |
+| `go test ./pkg/... -skip '^TestAPIs$'` | Just the fast unit tests (resource builders, pure helpers) - no control plane. The `-skip` leaves out `pkg/broker`'s envtest suite. |
 | `go test ./controllers/... ./pkg/broker/...` | Just the Ginkgo/Gomega envtest suites. Needs `KUBEBUILDER_ASSETS` set as `make test` sets it, or `BeforeSuite` fails ([docs/testing.md](docs/testing.md#2-integration-envtest)). |
 | `go test ./pkg/broker/... -run TestXxx` | Run a single Go test. |
 | `make lint` / `make lint-fix` | Run / auto-fix `golangci-lint`. |
@@ -68,7 +68,7 @@ Full convention and example: [docs/errors.md](docs/errors.md).
 
 ## Testing
 
-Three tiers: unit (`go test ./pkg/...`), envtest (`make test`), and kind e2e
+Three tiers: unit (`go test ./pkg/... -skip '^TestAPIs$'`), envtest (`make test`), and kind e2e
 (`make integration-tests`). The release scripts in `hack/` are covered by Go tests in
 that same directory (`go test ./hack/...`), driven against a fixture copy of
 meshery/meshery's chart tree - refresh `hack/testdata/` when that chart's shape
