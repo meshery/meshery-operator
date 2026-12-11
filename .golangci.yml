@@ -21,10 +21,10 @@ linters:
     rules:
       # The tests in hack/ copy a fixture chart tree into t.TempDir() and shell
       # out to run the real release script over it, and run the repository's
-      # Makefile with LOCALBIN, a tool path (KIND, KUSTOMIZE) and a curl or go
-      # stand-in under t.TempDir(), so paths built from variables, executable
-      # stubs and group-readable fixture files are what these harnesses are for,
-      # not a risk.
+      # Makefile with LOCALBIN, tool paths (KIND, KUSTOMIZE, CONTROLLER_GEN) and
+      # stand-ins for curl, go, kubectl and operator-sdk under t.TempDir(), so
+      # paths built from variables, executable stubs and group-readable fixture
+      # files are what these harnesses are for, not a risk.
       #
       # Scoped to hack/'s own test files, not to _test.go everywhere: a bare
       # `_test\.go` matches every suite in the repo (controllers/, api/, pkg/),
