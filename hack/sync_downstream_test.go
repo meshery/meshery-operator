@@ -1307,7 +1307,7 @@ func TestMakeKindRefusesADirectoryAtBinKind(t *testing.T) {
 		name   string
 		linked bool
 	}{
-		{name: "directory"},
+		{name: "plain directory"},
 		{name: "symlink to a directory", linked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
