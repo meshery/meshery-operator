@@ -1559,14 +1559,29 @@ func TestMakeInstallTargetRejectsAnOverrideOutsideBinThatIsNotAnExecutableFile(t
 // release image the Makefile pins never reaches them.
 const deployImage = "example.com/meshery-operator:test"
 
+// kustomizeName is kustomize's file name in every directory the make deploy
+// and make bundle tests put it, and the Makefile target that installs it.
+const kustomizeName = "kustomize"
+
+// deployKustomize is the kustomize stand-in the make deploy and make bundle
+// tests run. It reports the pin, and every call but the version probe appends
+// the directory it ran in, as pwd -P reports it, and its arguments to
+// $KUSTOMIZE_STUB_LOG.
+const deployKustomize = `#!/bin/sh
+if [ "$1" = version ]; then
+	echo "` + kustomizePinLine + `"
+	exit 0
+fi
+printf '%s|%s\n' "$(pwd -P)" "$*" >> "$KUSTOMIZE_STUB_LOG"
+`
+
 // deployCheckout stands in for a checkout that make deploy and make bundle run
 // in: dir, make's working directory, has a space in its path as a checkout
 // under macOS ~/Library/Application Support does, and holds config/manager for
-// the recipes to change into. A kustomize stand-in reporting the pin sits in
-// the default LOCALBIN, dir/bin, and in tools, outside LOCALBIN, so the
-// install target uses either as it is. Every call but the version probe
-// appends the directory it ran in, as pwd -P reports it, and its arguments to
-// log. controllerGen does nothing, for the manifests prerequisite.
+// the recipes to change into. The deployKustomize stand-in sits in the default
+// LOCALBIN, dir/bin, and in tools, outside LOCALBIN, so the install target uses
+// either as it is; log is where it records its calls. controllerGen does
+// nothing, for the manifests prerequisite.
 type deployCheckout struct {
 	dir, tools, controllerGen, log string
 }
@@ -1583,17 +1598,10 @@ func newDeployCheckout(t *testing.T) deployCheckout {
 	if err := os.MkdirAll(filepath.Join(dir, "config", "manager"), 0o755); err != nil {
 		t.Fatalf("mkdir config/manager: %v", err)
 	}
-	kustomize := `#!/bin/sh
-if [ "$1" = version ]; then
-	echo "` + kustomizePinLine + `"
-	exit 0
-fi
-printf '%s|%s\n' "$(pwd -P)" "$*" >> "$KUSTOMIZE_STUB_LOG"
-`
 	for path, body := range map[string]string{
-		filepath.Join(dir, "bin", "kustomize"): kustomize,
-		filepath.Join(c.tools, "kustomize"):    kustomize,
-		c.controllerGen:                        "#!/bin/sh\n",
+		filepath.Join(dir, "bin", kustomizeName): deployKustomize,
+		filepath.Join(c.tools, kustomizeName):    deployKustomize,
+		c.controllerGen:                          "#!/bin/sh\n",
 	} {
 		writeFile(t, path, body)
 		if err := os.Chmod(path, 0o755); err != nil {
@@ -1604,12 +1612,14 @@ printf '%s|%s\n' "$(pwd -P)" "$*" >> "$KUSTOMIZE_STUB_LOG"
 }
 
 // runMakeDeployTarget runs target against the real Makefile from c.dir, with
-// KUSTOMIZE set to kustomize on the command line, and returns make's error and
-// combined output with the kustomize calls c.log recorded. kubectl and
-// operator-sdk stand-ins first on PATH read their input and do nothing else,
-// so no cluster or bundle tooling is needed; a go stand-in installs nothing,
-// so a case wrongly sent to an install fails at once with no download.
-func runMakeDeployTarget(t *testing.T, c deployCheckout, target, kustomize string) (calls []string, out string, runErr error) {
+// KUSTOMIZE set to kustomize and makeArgs on the command line, and returns
+// make's error and combined output with the kustomize calls c.log recorded.
+// kubectl and operator-sdk stand-ins first on PATH read their input and do
+// nothing else, so no cluster or bundle tooling is needed; a go stand-in
+// installs nothing, so a case wrongly sent to an install fails at once with no
+// download. The deployKustomize stand-in is on PATH too, for a KUSTOMIZE given
+// as a bare name.
+func runMakeDeployTarget(t *testing.T, c deployCheckout, target, kustomize string, makeArgs ...string) (calls []string, out string, runErr error) {
 	t.Helper()
 
 	root, err := filepath.Abs("..")
@@ -1622,6 +1632,7 @@ func runMakeDeployTarget(t *testing.T, c deployCheckout, target, kustomize strin
 	}
 	stubs := t.TempDir()
 	for name, body := range map[string]string{
+		kustomizeName:  deployKustomize,
 		"kubectl":      "#!/bin/sh\nexec cat >/dev/null\n",
 		"operator-sdk": "#!/bin/sh\nexec cat >/dev/null\n",
 		"go":           "#!/bin/sh\n[ \"$1\" = install ] && exit 0\nexec \"$GO_STUB_REAL\" \"$@\"\n",
@@ -1633,9 +1644,10 @@ func runMakeDeployTarget(t *testing.T, c deployCheckout, target, kustomize strin
 		}
 	}
 
-	cmd := exec.Command("make", "--no-print-directory", "-f", filepath.Join(root, "Makefile"), target,
-		"KUSTOMIZE="+kustomize, "KUSTOMIZE_VERSION="+kustomizePin,
-		"CONTROLLER_GEN="+c.controllerGen, "IMG="+deployImage)
+	args := append([]string{"--no-print-directory", "-f", filepath.Join(root, "Makefile"), target,
+		"KUSTOMIZE=" + kustomize, "KUSTOMIZE_VERSION=" + kustomizePin,
+		"CONTROLLER_GEN=" + c.controllerGen, "IMG=" + deployImage}, makeArgs...)
+	cmd := exec.Command("make", args...)
 	cmd.Dir = c.dir
 	// A later PATH entry in Env wins over the inherited one.
 	cmd.Env = append(childMakeEnv(),
@@ -1663,19 +1675,24 @@ func runMakeDeployTarget(t *testing.T, c deployCheckout, target, kustomize strin
 // kustomize edit set image after cd config/manager, where the relative path no
 // longer names the file. A relative KUSTOMIZE counts from the checkout root, as
 // it does for every other recipe, and an absolute one keeps working as it
-// already did.
+// already did. A bare name with no slash stays a PATH lookup in both
+// directories, as the shell makes it everywhere else. The install check
+// (make kustomize) reads a bare name as a file in the checkout root, so that
+// case skips it with -o kustomize to reach the recipe lines.
 func TestMakeDeployAndBundleRunKustomizeEditFromConfigManager(t *testing.T) {
 	for _, target := range []struct{ name, buildDir string }{
 		{name: "deploy", buildDir: "config/default"},
 		{name: "bundle", buildDir: "config/manifests"},
 	} {
 		for _, tc := range []struct {
-			spell func(c deployCheckout) string
-			name  string
+			spell    func(c deployCheckout) string
+			name     string
+			makeArgs []string
 		}{
 			{name: "relative bin/kustomize", spell: func(deployCheckout) string { return "bin/kustomize" }},
 			{name: "relative path with a space outside bin/", spell: func(deployCheckout) string { return "own tools/kustomize" }},
-			{name: "absolute path", spell: func(c deployCheckout) string { return filepath.Join(c.tools, "kustomize") }},
+			{name: "absolute path", spell: func(c deployCheckout) string { return filepath.Join(c.tools, kustomizeName) }},
+			{name: "bare name from PATH", spell: func(deployCheckout) string { return kustomizeName }, makeArgs: []string{"-o", kustomizeName}},
 		} {
 			t.Run("make "+target.name+", "+tc.name, func(t *testing.T) {
 				c := newDeployCheckout(t)
@@ -1684,7 +1701,7 @@ func TestMakeDeployAndBundleRunKustomizeEditFromConfigManager(t *testing.T) {
 					t.Fatalf("resolving %s: %v", c.dir, err)
 				}
 
-				calls, out, err := runMakeDeployTarget(t, c, target.name, tc.spell(c))
+				calls, out, err := runMakeDeployTarget(t, c, target.name, tc.spell(c), tc.makeArgs...)
 
 				if err != nil {
 					t.Fatalf("make %s failed: %v\n%s", target.name, err, out)

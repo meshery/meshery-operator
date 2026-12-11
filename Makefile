@@ -269,10 +269,12 @@ uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified 
 # working directory, so deploy and bundle run it from config/manager, where the
 # relative path no longer names the file. Only an absolute path starts with /,
 # so the first word decides even when the path contains a space, which
-# $(abspath) would split. KUSTOMIZE is not overridden with the result: an
-# override stops make exporting a command-line KUSTOMIZE to recipes, and
-# integration-tests/main.sh reads it from there.
-checkout-path = $(if $(filter /%,$(firstword $(1))),$(1),$(CURDIR)/$(1))
+# $(abspath) would split. A name with no slash is left alone: the shell looks
+# it up on PATH, from any directory, as it does in the recipes run from the
+# checkout root and in integration-tests/main.sh. KUSTOMIZE is not overridden
+# with the result: an override stops make exporting a command-line KUSTOMIZE
+# to recipes, and integration-tests/main.sh reads it from there.
+checkout-path = $(if $(filter /%,$(firstword $(1))),$(1),$(if $(findstring /,$(1)),$(CURDIR)/$(1),$(1)))
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.

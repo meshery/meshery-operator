@@ -200,11 +200,14 @@ them. They need `make` and `go` but no network.
 - **`make deploy`** and **`make bundle`** run from a temporary directory that
   stands in for a checkout and holds only `config/manager`, with `kustomize`
   and `controller-gen` stand-ins in it and `kubectl`, `operator-sdk` and `go`
-  stand-ins first on `PATH`, so they need no cluster and no `operator-sdk`. The
-  `kustomize` stand-in records the directory and arguments of each call. The
-  tests assert that a relative `KUSTOMIZE` (`bin/kustomize`, or a path outside
-  `bin/` with a space) and an absolute one each run `kustomize edit set image`
-  in `config/manager`, then `kustomize build` from the checkout root.
+  stand-ins first on `PATH`, so they need no cluster and no `operator-sdk`. A
+  `kustomize` stand-in, also on `PATH`, records the directory and arguments of
+  each call. The tests assert that a relative `KUSTOMIZE` (`bin/kustomize`, or
+  a path outside `bin/` with a space), an absolute one and a bare `kustomize`
+  looked up on `PATH` each run `kustomize edit set image` in `config/manager`,
+  then `kustomize build` from the checkout root. The bare-name case skips the
+  install check with `-o kustomize`, since that check reads a bare name as a
+  file in the checkout root.
 
 ## Conventions
 
