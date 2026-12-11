@@ -67,9 +67,9 @@ note when the file does not report the pinned version, and fails when the path
 is not an executable file, such as a directory. Inside or outside is decided on
 the resolved directory, not the path's text: `./bin/kind` or a path through a
 symlink to `bin/` is still `bin/` and is kept at the pin, while `bin/../kind`
-is outside. Give `KUSTOMIZE` as an absolute path: `make deploy` and
-`make bundle` run kustomize from `config/manager`, where a relative one no
-longer names the file. Only `make kind` reads `KIND`; the e2e targets
+is outside. A relative path counts from the checkout root, also in
+`make deploy` and `make bundle`, which run `kustomize edit` from
+`config/manager`. Only `make kind` reads `KIND`; the e2e targets
 (`make integration-tests`, `make e2e-dev`) run the kind on your `PATH`.
 
 Inside `bin/`, `make kind` downloads to a temporary file there and moves it
@@ -100,9 +100,9 @@ add or edit a recipe:
 CI runs the `Unit tests` and `Generated manifests drift gate` jobs from a
 checkout path containing a space, so breaking either rule in a target they run
 (`manifests`, `generate`, `operator-manifest`, `test` and the tool installs
-behind them) fails them. The `Unit tests` job also runs `make kind` and
-`make kustomize`, through the
-[Makefile tool target tests](testing.md#makefile-tool-targets) in
+behind them) fails them. The `Unit tests` job also runs `make kind`,
+`make kustomize`, and `make deploy` and `make bundle` with stand-in tools,
+through the [Makefile tool target tests](testing.md#makefile-tool-targets) in
 `hack/sync_downstream_test.go`. Other targets, such as `lint` and `crds`, are
 not run from such a path in CI.
 

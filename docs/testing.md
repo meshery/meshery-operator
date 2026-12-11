@@ -167,9 +167,10 @@ and refresh command are in
 
 ## Makefile tool targets
 
-`hack/sync_downstream_test.go` also runs two tool targets against the real
-Makefile, with `LOCALBIN` and the tool's own variable pointed into a temporary
-directory under names that have a space. They drop an enclosing make's
+`hack/sync_downstream_test.go` also runs two tool targets, and the two
+recipes that run a tool after changing directory, against the real Makefile,
+with `LOCALBIN` and the tool's own variable pointed into a temporary directory
+under names that have a space. They drop an enclosing make's
 `MAKEFLAGS`, so an option such as `make -i test` cannot change how each case's
 make runs, and they pass their own pinned version, so a pin bump never touches
 them. They need `make` and `go` but no network.
@@ -196,6 +197,17 @@ them. They need `make` and `go` but no network.
   path is spelled through `LOCALBIN/..`), and that a missing file, a file
   without the execute bit and a directory each fail with a message naming the
   path.
+- **`make deploy`** and **`make bundle`** run from a temporary directory that
+  stands in for a checkout and holds only `config/manager`, with `kustomize`
+  and `controller-gen` stand-ins in it and `kubectl`, `operator-sdk` and `go`
+  stand-ins first on `PATH`, so they need no cluster and no `operator-sdk`. A
+  `kustomize` stand-in, also on `PATH`, records the directory and arguments of
+  each call. The tests assert that a relative `KUSTOMIZE` (`bin/kustomize`, or
+  a path outside `bin/` with a space), an absolute one and a bare `kustomize`
+  looked up on `PATH` each run `kustomize edit set image` in `config/manager`,
+  then `kustomize build` from the checkout root. The bare-name case skips the
+  install check with `-o kustomize`, since that check reads a bare name as a
+  file in the checkout root.
 
 ## Conventions
 

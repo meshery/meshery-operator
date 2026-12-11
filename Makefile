@@ -263,9 +263,22 @@ install: manifests kustomize ## Install CRDs into the K8s cluster specified in ~
 uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	"$(KUSTOMIZE)" build config/crd | kubectl delete --ignore-not-found=$(ignore-not-found) -f -
 
+# checkout-path makes $(1), a tool path that counts from the checkout root
+# (KUSTOMIZE=bin/kustomize, say), absolute for a recipe that runs it after
+# changing directory. kustomize edit works only on the kustomization in its
+# working directory, so deploy and bundle run it from config/manager, where the
+# relative path no longer names the file. Only an absolute path starts with /,
+# so the first word decides even when the path contains a space, which
+# $(abspath) would split. A name with no slash is left alone: the shell looks
+# it up on PATH, from any directory, as it does in the recipes run from the
+# checkout root and in integration-tests/main.sh. KUSTOMIZE is not overridden
+# with the result: an override stops make exporting a command-line KUSTOMIZE
+# to recipes, and integration-tests/main.sh reads it from there.
+checkout-path = $(if $(filter /%,$(firstword $(1))),$(1),$(if $(findstring /,$(1)),$(CURDIR)/$(1),$(1)))
+
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	cd config/manager && "$(KUSTOMIZE)" edit set image meshery/meshery-operator=${IMG}
+	cd config/manager && "$(call checkout-path,$(KUSTOMIZE))" edit set image meshery/meshery-operator=${IMG}
 	"$(KUSTOMIZE)" build config/default | kubectl apply -f -
 
 .PHONY: undeploy
@@ -358,7 +371,7 @@ setup-envtest: ## Download setup-envtest locally if necessary.
 .PHONY: bundle
 bundle: manifests kustomize ## Generate bundle manifests and metadata, then validate generated files.
 	operator-sdk generate kustomize manifests -q
-	cd config/manager && "$(KUSTOMIZE)" edit set image meshery/meshery-operator=$(IMG)
+	cd config/manager && "$(call checkout-path,$(KUSTOMIZE))" edit set image meshery/meshery-operator=$(IMG)
 	"$(KUSTOMIZE)" build config/manifests | operator-sdk generate bundle $(BUNDLE_GEN_FLAGS)
 	operator-sdk bundle validate ./bundle
 
