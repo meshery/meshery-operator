@@ -1138,3 +1138,207 @@ func TestMakeKindFailsWhenTheDownloadFails(t *testing.T) {
 		t.Errorf("curl calls = %q, want one download attempt", run.curlCalls)
 	}
 }
+
+// The go-install-versioned tests run `make kustomize`, one of the install
+// targets built on that macro, with their own KUSTOMIZE_VERSION so a pin bump
+// never touches them. The version lines are `kustomize version` output of real
+// releases, the format the macro's version grep meets in use.
+const (
+	kustomizePin       = "v5.8.1"
+	kustomizePinLine   = "v5.8.1"
+	kustomizeOlderLine = "v5.4.3"
+)
+
+// makeInstallRun is one `make kustomize` in the repository root.
+type makeInstallRun struct {
+	stdout, stderr string
+	err            error
+	goInstalls     []string
+}
+
+// runMakeKustomize runs `make kustomize` against the real Makefile with
+// LOCALBIN and KUSTOMIZE set on the command line. A go stand-in first on PATH
+// records each `go install` and installs nothing, so a case wrongly sent to the
+// install branch fails at once on the macro's own test -x, with no download and
+// no retry wait; every other go command, such as the Makefile's go env, runs
+// the real go.
+func runMakeKustomize(t *testing.T, localbin, kustomize string) makeInstallRun {
+	t.Helper()
+
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolving repository root: %v", err)
+	}
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("finding go: %v", err)
+	}
+	stubs := t.TempDir()
+	goLog := filepath.Join(stubs, "go.log")
+	writeFile(t, filepath.Join(stubs, "go"), `#!/bin/sh
+if [ "$1" = install ]; then
+	printf '%s\n' "$*" >> "$GO_STUB_LOG"
+	exit 0
+fi
+exec "$GO_STUB_REAL" "$@"
+`)
+	if err := os.Chmod(filepath.Join(stubs, "go"), 0o755); err != nil {
+		t.Fatalf("chmod go stand-in: %v", err)
+	}
+
+	cmd := exec.Command("make", "--no-print-directory", "-C", root, "kustomize",
+		"LOCALBIN="+localbin, "KUSTOMIZE="+kustomize, "KUSTOMIZE_VERSION="+kustomizePin)
+	// A later PATH entry in Env wins over the inherited one.
+	cmd.Env = append(childMakeEnv(),
+		"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GO_STUB_LOG="+goLog,
+		"GO_STUB_REAL="+realGo,
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	run := makeInstallRun{err: cmd.Run(), stdout: stdout.String(), stderr: stderr.String()}
+
+	var exitErr *exec.ExitError
+	if run.err != nil && !errors.As(run.err, &exitErr) {
+		t.Fatalf("running make: %v", run.err)
+	}
+	if body, err := os.ReadFile(goLog); err == nil {
+		run.goInstalls = strings.Split(strings.TrimSpace(string(body)), "\n")
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("reading go log: %v", err)
+	}
+	return run
+}
+
+// writeKustomize writes a kustomize stand-in at path that prints versionLine
+// for any arguments, with the given mode.
+func writeKustomize(t *testing.T, path, versionLine string, mode os.FileMode) {
+	t.Helper()
+	writeFile(t, path, "#!/bin/sh\necho \""+versionLine+"\"\n")
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
+// installDirs returns a LOCALBIN that does not exist yet and an existing
+// directory beside it, both with a space in their path, as a checkout under
+// macOS ~/Library/Application Support has.
+func installDirs(t *testing.T) (localbin, outside string) {
+	t.Helper()
+	dir := t.TempDir()
+	outside = filepath.Join(dir, "own tools")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", outside, err)
+	}
+	return filepath.Join(dir, "local bin"), outside
+}
+
+// assertNothingInstalled checks that a run neither called go install nor left
+// a kustomize in LOCALBIN.
+func assertNothingInstalled(t *testing.T, run makeInstallRun, localbin string) {
+	t.Helper()
+	if len(run.goInstalls) != 0 {
+		t.Errorf("go install was called for a supplied kustomize: %q", run.goInstalls)
+	}
+	if _, err := os.Stat(filepath.Join(localbin, "kustomize")); !os.IsNotExist(err) {
+		t.Errorf("make kustomize created a kustomize in LOCALBIN (stat error %v)", err)
+	}
+}
+
+// TestMakeInstallTargetUsesAnOverrideOutsideBinAsSupplied is the regression
+// test for the install targets deleting a KUSTOMIZE (likewise CONTROLLER_GEN,
+// GOLANGCI_LINT, SETUP_ENVTEST) that the developer pointed at their own binary
+// outside bin/, then installing the pin into bin/ and failing. Such a path is
+// used as supplied: a note when it reports another version, silence at the pin,
+// and never an install. A path that passes through LOCALBIN on its way out of
+// it, LOCALBIN/../tool, is outside too and must not be deleted.
+func TestMakeInstallTargetUsesAnOverrideOutsideBinAsSupplied(t *testing.T) {
+	for _, tc := range []struct {
+		name, versionLine string
+		throughLocalbin   bool
+		wantNote          bool
+	}{
+		{name: "older version", versionLine: kustomizeOlderLine, wantNote: true},
+		{name: "pinned version", versionLine: kustomizePinLine, wantNote: false},
+		{name: "spelled through LOCALBIN/..", versionLine: kustomizeOlderLine, throughLocalbin: true, wantNote: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localbin, outside := installDirs(t)
+			kustomize := filepath.Join(outside, "kustomize")
+			writeKustomize(t, kustomize, tc.versionLine, 0o755)
+			before := readFile(t, kustomize)
+			// Plain concatenation: filepath.Join would clean the .. away.
+			supplied := kustomize
+			if tc.throughLocalbin {
+				supplied = localbin + "/../" + filepath.Base(outside) + "/kustomize"
+			}
+
+			run := runMakeKustomize(t, localbin, supplied)
+
+			if run.err != nil {
+				t.Fatalf("make kustomize failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
+			}
+			note := "Using " + supplied + " as supplied; it does not report the pinned " + kustomizePin
+			if tc.wantNote && !strings.Contains(run.stdout, note) {
+				t.Errorf("stdout = %q, want it to contain %q", run.stdout, note)
+			}
+			if !tc.wantNote && run.stdout != "" {
+				t.Errorf("stdout = %q, want nothing for a kustomize at the pin", run.stdout)
+			}
+			if got, err := os.ReadFile(kustomize); err != nil {
+				t.Errorf("the supplied kustomize is gone: %v", err)
+			} else if string(got) != before {
+				t.Errorf("the supplied kustomize was rewritten:\n%s", got)
+			}
+			assertNothingInstalled(t, run, localbin)
+		})
+	}
+}
+
+// TestMakeInstallTargetRejectsAnOverrideOutsideBinThatIsNotAnExecutableFile
+// covers the error half of the same rule: a KUSTOMIZE outside bin/ that is
+// missing, not executable or a directory fails with a message naming the path,
+// instead of being installed into or used. A directory is its own case because
+// test -x alone passes it: it is searchable.
+func TestMakeInstallTargetRejectsAnOverrideOutsideBinThatIsNotAnExecutableFile(t *testing.T) {
+	for _, tc := range []struct {
+		prepare func(t *testing.T, path string)
+		name    string
+	}{
+		{name: "missing file", prepare: func(*testing.T, string) {}},
+		{name: "file without the execute bit", prepare: func(t *testing.T, path string) {
+			writeKustomize(t, path, kustomizeOlderLine, 0o644)
+		}},
+		{name: "directory", prepare: func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", path, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localbin, outside := installDirs(t)
+			kustomize := filepath.Join(outside, "kustomize")
+			tc.prepare(t, kustomize)
+			before, statErr := os.Stat(kustomize)
+
+			run := runMakeKustomize(t, localbin, kustomize)
+
+			if run.err == nil {
+				t.Fatalf("make kustomize succeeded, want a failure\nstdout:\n%s", run.stdout)
+			}
+			if want := kustomize + " is outside " + localbin + " and is not an executable file"; !strings.Contains(run.stderr, want) {
+				t.Errorf("stderr = %q, want it to contain %q", run.stderr, want)
+			}
+			after, err := os.Stat(kustomize)
+			switch {
+			case statErr != nil && !os.IsNotExist(err):
+				t.Errorf("make kustomize created the missing override (stat error %v)", err)
+			case statErr == nil && err != nil:
+				t.Errorf("the supplied path is gone: %v", err)
+			case statErr == nil && after.Mode() != before.Mode():
+				t.Errorf("the supplied path's mode changed from %v to %v", before.Mode(), after.Mode())
+			}
+			assertNothingInstalled(t, run, localbin)
+		})
+	}
+}

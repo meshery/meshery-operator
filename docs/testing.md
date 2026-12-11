@@ -9,13 +9,15 @@ separately - see [Release scripts](#release-scripts-hack) and
 ## 1. Unit (fast, no cluster)
 
 Table tests for the resource builders (`pkg/broker`, `pkg/meshsync`) and pure
-helpers. No control plane required. `pkg/meshsync` also checks the rendered
+helpers. No control plane required: the `-skip` below leaves out `TestAPIs`,
+the entry point of `pkg/broker`'s envtest suite (tier 2), which fails without
+`KUBEBUILDER_ASSETS`. `pkg/meshsync` also checks the rendered
 install manifest (`config/manifests/default.yaml`) against the MeshSync
 ServiceAccount contract: the env var, ServiceAccount, read-only ClusterRole and
 binding must agree, and the operator's role must stay wildcard-free.
 
 ```bash
-go test ./pkg/...
+go test ./pkg/... -skip '^TestAPIs$'
 ```
 
 ## 2. Integration (`envtest`)
@@ -26,12 +28,15 @@ There is **no kubelet**, so Pods never actually run - tests that need health or
 endpoint behavior drive workload `.status` explicitly via the status subresource.
 
 ```bash
-make test    # resolves KUBEBUILDER_ASSETS via setup-envtest, then runs unit + envtest
+make test      # resolves KUBEBUILDER_ASSETS via setup-envtest, then runs unit + envtest
+make coverage  # make test's generation steps and suites with -v, then an HTML report in cover.html
 ```
 
-`make test` downloads the control-plane binaries for `ENVTEST_K8S_VERSION` into
-`./bin` and exports `KUBEBUILDER_ASSETS` automatically - no hard-coded,
-arch-specific asset path, so it works on arm64/macOS and amd64/Linux alike.
+Both targets download the control-plane binaries for `ENVTEST_K8S_VERSION` into
+`./bin` and export `KUBEBUILDER_ASSETS` automatically - no hard-coded,
+arch-specific asset path, so they work on arm64/macOS and amd64/Linux alike. A
+bare `go test` of `controllers/` or `pkg/broker/` without `KUBEBUILDER_ASSETS`
+fails in `BeforeSuite`, because envtest then looks in `/usr/local/kubebuilder/bin`.
 
 Because envtest has no kubelet, any test resource you create must still be valid
 to the apiserver. For example, a `StatefulSet`/`Deployment` pod template must
@@ -162,19 +167,30 @@ and refresh command are in
 
 ## Makefile tool targets
 
-`hack/sync_downstream_test.go` also runs `make kind` against the real
-Makefile from a temporary directory that stands in for a checkout, with
-`LOCALBIN` and `KIND` pointed inside it under names that have a space, and a
-`curl` stand-in first on `PATH` that records each call. It asserts that a
-`KIND` outside `LOCALBIN` is used as supplied (a note when it reports another
-version, an error when it is not an executable file, never a download), that a
-missing or older kind inside `LOCALBIN` is downloaded at the pin, that a
-relative, `./` or symlinked spelling of `LOCALBIN` counts as inside while a
-path through `LOCALBIN/..` counts as outside, and that a failed download fails
-the target. The tests pass their own
-`KIND_VERSION`, so a pin bump never touches them. They need `make` but no
-network, and they drop an enclosing make's `MAKEFLAGS`, so an option such as
-`make -i test` cannot change how each case's make runs.
+`hack/sync_downstream_test.go` also runs two tool targets against the real
+Makefile, with `LOCALBIN` and the tool's own variable pointed into a temporary
+directory under names that have a space. They drop an enclosing make's
+`MAKEFLAGS`, so an option such as `make -i test` cannot change how each case's
+make runs, and they pass their own pinned version, so a pin bump never touches
+them. They need `make` and `go` but no network.
+
+- **`make kind`** runs from a temporary directory that stands in for a
+  checkout, with a `curl` stand-in first on `PATH` that records each call. The
+  tests assert that a `KIND` outside `LOCALBIN` is used as supplied (a note when
+  it reports another version, an error when it is not an executable file, never
+  a download), that a missing or older kind inside `LOCALBIN` is downloaded at
+  the pin, that a relative, `./` or symlinked spelling of `LOCALBIN` counts as
+  inside while a path through `LOCALBIN/..` counts as outside, and that a failed
+  download fails the target.
+- **`make kustomize`** covers the `go-install-versioned` macro behind every Go
+  tool install target (`kustomize`, `controller-gen`, `golangci-lint`,
+  `setup-envtest`), with a `go` stand-in first on `PATH` that records each
+  `go install` and installs nothing. The tests assert that a `KUSTOMIZE` outside
+  `LOCALBIN` is used as supplied and never deleted or installed over (a note
+  when it reports another version, silence at the pin, and the same when the
+  path is spelled through `LOCALBIN/..`), and that a missing file, a file
+  without the execute bit and a directory each fail with a message naming the
+  path.
 
 ## Conventions
 

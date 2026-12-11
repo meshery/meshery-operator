@@ -199,8 +199,7 @@ error-util: ## Assign/update MeshKit error codes and regenerate the error refere
 
 .PHONY: test
 test: manifests generate fmt vet test-env ## Run tests.
-	KUBEBUILDER_ASSETS="$$("$(SETUP_ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" \
-		go test --short ./... -race -coverprofile=coverage.txt -covermode=atomic
+	$(ENVTEST_ENV) go test --short ./... -race -coverprofile=coverage.txt -covermode=atomic
 
 ##@ Build
 
@@ -270,7 +269,7 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 	"$(KUSTOMIZE)" build config/default | kubectl apply -f -
 
 .PHONY: undeploy
-undeploy: ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
+undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	"$(KUSTOMIZE)" build config/default | kubectl delete --ignore-not-found=$(ignore-not-found) -f -
 
 ##@ Build Dependencies
@@ -299,21 +298,43 @@ SETUP_ENVTEST_VERSION ?= v0.24.1
 # re-installing when the on-disk binary reports a different version. The plain
 # binary path (no version suffix) is kept so consumers like
 # integration-tests/main.sh can reference $(LOCALBIN)/<tool> directly.
+# A tool path overridden to somewhere outside LOCALBIN (KUSTOMIZE=..., say) is
+# the developer's own binary: go install can only write into LOCALBIN, so the
+# macro must never delete or replace it. It is used as supplied, with a note
+# when it does not report the pinned version. It must be a regular file, since
+# test -x alone passes a directory (a searchable one). "Inside LOCALBIN"
+# compares the tool's directory with LOCALBIN as pwd -P resolves both, so a
+# relative, ./ or symlinked spelling of bin/ still installs and pins, while
+# bin/../tool is outside. $(abspath) is not used because it splits a path
+# containing a space; CDPATH is unset because cd prints the directory it found
+# through it.
 # $(1)=binary path  $(2)=version string  $(3)=`go install` package@version
 # $(4)=version-probe command, its binary path double-quoted by the caller
 define go-install-versioned
 @{ \
 set -e ;\
-if [ ! -x "$(1)" ] || ! $(4) 2>/dev/null | grep -qF "$(patsubst v%,%,$(2))"; then \
-	echo "Installing $(3)" ;\
-	mkdir -p "$(LOCALBIN)" ;\
-	rm -f "$(1)" ;\
-	for attempt in 1 2 3; do \
-		if GOBIN="$(LOCALBIN)" go install $(3); then break; fi ;\
-		echo "go install $(3) failed (attempt $$attempt/3); retrying..." ;\
-		sleep $$((attempt * 10)) ;\
-	done ;\
-	test -x "$(1)" ;\
+unset CDPATH ;\
+mkdir -p "$(LOCALBIN)" ;\
+bindir=$$(cd "$(LOCALBIN)" && pwd -P) ;\
+tooldir=$$(cd "$$(dirname "$(1)")" 2>/dev/null && pwd -P) || tooldir= ;\
+if [ "$$tooldir" = "$$bindir" ]; then \
+	if [ ! -x "$(1)" ] || ! $(4) 2>/dev/null | grep -qF "$(patsubst v%,%,$(2))"; then \
+		echo "Installing $(3)" ;\
+		rm -f "$(1)" ;\
+		for attempt in 1 2 3; do \
+			if GOBIN="$(LOCALBIN)" go install $(3); then break; fi ;\
+			echo "go install $(3) failed (attempt $$attempt/3); retrying..." ;\
+			sleep $$((attempt * 10)) ;\
+		done ;\
+		test -x "$(1)" ;\
+	fi ;\
+else \
+	if [ ! -f "$(1)" ] || [ ! -x "$(1)" ]; then \
+		echo "$(1) is outside $(LOCALBIN) and is not an executable file; fix the override, or unset it to install $(3)" >&2 ;\
+		exit 1 ;\
+	fi ;\
+	$(4) 2>/dev/null | grep -qF "$(patsubst v%,%,$(2))" || \
+		echo "Using $(1) as supplied; it does not report the pinned $(2)" ;\
 fi ;\
 }
 endef
@@ -391,9 +412,11 @@ catalog-build: opm ## Build a catalog image.
 catalog-push: ## Push a catalog image.
 	$(MAKE) docker-push IMG=$(CATALOG_IMG)
 
+# coverage takes test's prerequisites so both measure the same generated code:
+# the envtest suites load the CRDs in config/crd/bases, which manifests rewrites.
 .PHONY: coverage
-coverage: test-env ## Run tests and write an HTML coverage report to cover.html.
-	go test -v ./... -coverprofile cover.out
+coverage: manifests generate fmt vet test-env ## Run tests and write an HTML coverage report to cover.html.
+	$(ENVTEST_ENV) go test -v ./... -coverprofile cover.out
 	go tool cover -html=cover.out -o cover.html
 
 KIND ?= $(LOCALBIN)/kind
@@ -436,6 +459,12 @@ kind: ## Download kind locally (bin/) for the current OS/ARCH if necessary.
 .PHONY: test-env
 test-env: setup-envtest ## Provision the envtest control-plane binaries used by `make test` and `make coverage`.
 	"$(SETUP_ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)"
+
+# ENVTEST_ENV prefixes every go test run that includes the envtest suites in
+# controllers/ and pkg/broker/. Without KUBEBUILDER_ASSETS, envtest looks for
+# kube-apiserver and etcd in /usr/local/kubebuilder/bin, which a fresh machine
+# does not have, so each suite fails in BeforeSuite.
+ENVTEST_ENV = KUBEBUILDER_ASSETS="$$("$(SETUP_ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)"
 
 ##@ Integration Tests
 
