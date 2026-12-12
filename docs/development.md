@@ -39,6 +39,7 @@ The project uses the Kubebuilder **`go.kubebuilder.io/v4`** layout (see
 | `make build` | `go build` the manager into `bin/manager` (from `cmd/main.go`). |
 | `make run` | Run the manager against your current kube-context. |
 | `make test` | `manifests generate fmt vet` then unit + envtest with `KUBEBUILDER_ASSETS` resolved by `setup-envtest`. |
+| `make coverage` | The same `manifests generate fmt vet` steps and suites as `make test`, with `-v`, then an HTML report in `cover.html`. |
 | `make lint` / `make lint-fix` | Run `golangci-lint` (installed into `bin/`). |
 | `make install` / `make deploy` | Apply the CRDs / full operator to the current cluster. |
 | `make docker-build IMG=...` | Build the manager image. |
@@ -52,13 +53,58 @@ generated manifests are not stale.
 ## Tool versions
 
 Tool versions are pinned in the Makefile (`KUSTOMIZE_VERSION`,
-`CONTROLLER_TOOLS_VERSION`, `ENVTEST_K8S_VERSION`, `KIND_VERSION`,
-`GOLANGCI_LINT_VERSION`, `OPM_VERSION`). The install targets are version-aware:
-they reinstall a tool when the on-disk binary reports a different version, so
-bumping a pin takes effect on the next `make`.
+`CONTROLLER_TOOLS_VERSION`, `SETUP_ENVTEST_VERSION`, `ENVTEST_K8S_VERSION`,
+`KIND_VERSION`, `GOLANGCI_LINT_VERSION`, `OPM_VERSION`). The install targets are
+version-aware: they reinstall a tool when the on-disk binary reports a different
+version, so bumping a pin takes effect on the next `make`.
+
+To use your own copy of a tool, point its variable outside `bin/`:
+`KUSTOMIZE`, `CONTROLLER_GEN`, `GOLANGCI_LINT`, `SETUP_ENVTEST` or `KIND`, such
+as `make deploy KUSTOMIZE=/usr/local/bin/kustomize` or
+`make kind KIND=/usr/local/bin/kind`. The install target then checks that file
+instead of installing over it, and never deletes or replaces it: it prints a
+note when the file does not report the pinned version, and fails when the path
+is not an executable file, such as a directory. Inside or outside is decided on
+the resolved directory, not the path's text: `./bin/kind` or a path through a
+symlink to `bin/` is still `bin/` and is kept at the pin, while `bin/../kind`
+is outside. A relative path counts from the checkout root, also in
+`make deploy` and `make bundle`, which run `kustomize edit` from
+`config/manager`. Only `make kind` reads `KIND`; the e2e targets
+(`make integration-tests`, `make e2e-dev`) run the kind on your `PATH`.
+
+Inside `bin/`, `make kind` downloads to a temporary file there and moves it
+over `bin/kind` only once the download is complete. A `bin/kind` that is a
+symlink to a kind installed elsewhere is therefore replaced by the pinned kind,
+and the file it pointed to is left alone. `mktemp` creates the temporary file
+under a name nobody can know in advance, so no symlink placed in `bin/`
+beforehand can redirect the download either. A failed, cut-off or interrupted
+download fails the target and leaves the older `bin/kind` as it was. A
+directory at `bin/kind` fails the target; remove it to install kind.
 
 `ENVTEST_K8S_VERSION` is kept aligned with the `k8s.io/*` library minor version
 in `go.mod` so the envtest control plane matches the compiled API surface.
+
+## Paths with spaces
+
+The Makefile works from a checkout whose path contains a space, such as a folder
+under macOS `~/Library/Application Support`. Two rules keep it that way when you
+add or edit a recipe:
+
+- **Quote every path built from `LOCALBIN`** or a tool variable (`"$(KUSTOMIZE)"`,
+  `GOBIN="$(LOCALBIN)"`, `--bin-dir "$(LOCALBIN)"`). The shell splits an unquoted
+  one into two words.
+- **Never name such a path as a make target or prerequisite.** Make splits target
+  and prerequisite lists on whitespace, and quotes do not help there. The install
+  targets are phony and create `bin/` themselves for this reason.
+
+CI runs the `Unit tests` and `Generated manifests drift gate` jobs from a
+checkout path containing a space, so breaking either rule in a target they run
+(`manifests`, `generate`, `operator-manifest`, `test` and the tool installs
+behind them) fails them. The `Unit tests` job also runs `make kind`,
+`make kustomize`, and `make deploy` and `make bundle` with stand-in tools,
+through the [Makefile tool target tests](testing.md#makefile-tool-targets) in
+`hack/sync_downstream_test.go`. Other targets, such as `lint` and `crds`, are
+not run from such a path in CI.
 
 ## Building and running locally
 

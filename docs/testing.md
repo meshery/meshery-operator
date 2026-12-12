@@ -2,19 +2,22 @@
 
 The operator is tested in three tiers. The unit and envtest tiers run in CI on
 every PR and gate merges; the kind e2e tier validates the full lifecycle. The
-release-time scripts in `hack/` are covered separately - see
-[Release scripts](#release-scripts-hack).
+release-time scripts in `hack/` and the Makefile's tool targets are covered
+separately - see [Release scripts](#release-scripts-hack) and
+[Makefile tool targets](#makefile-tool-targets).
 
 ## 1. Unit (fast, no cluster)
 
 Table tests for the resource builders (`pkg/broker`, `pkg/meshsync`) and pure
-helpers. No control plane required. `pkg/meshsync` also checks the rendered
+helpers. No control plane required: the `-skip` below leaves out `TestAPIs`,
+the entry point of `pkg/broker`'s envtest suite (tier 2), which fails without
+`KUBEBUILDER_ASSETS`. `pkg/meshsync` also checks the rendered
 install manifest (`config/manifests/default.yaml`) against the MeshSync
 ServiceAccount contract: the env var, ServiceAccount, read-only ClusterRole and
 binding must agree, and the operator's role must stay wildcard-free.
 
 ```bash
-go test ./pkg/...
+go test ./pkg/... -skip '^TestAPIs$'
 ```
 
 ## 2. Integration (`envtest`)
@@ -25,12 +28,15 @@ There is **no kubelet**, so Pods never actually run - tests that need health or
 endpoint behavior drive workload `.status` explicitly via the status subresource.
 
 ```bash
-make test    # resolves KUBEBUILDER_ASSETS via setup-envtest, then runs unit + envtest
+make test      # resolves KUBEBUILDER_ASSETS via setup-envtest, then runs unit + envtest
+make coverage  # make test's generation steps and suites with -v, then an HTML report in cover.html
 ```
 
-`make test` downloads the control-plane binaries for `ENVTEST_K8S_VERSION` into
-`./bin` and exports `KUBEBUILDER_ASSETS` automatically - no hard-coded,
-arch-specific asset path, so it works on arm64/macOS and amd64/Linux alike.
+Both targets download the control-plane binaries for `ENVTEST_K8S_VERSION` into
+`./bin` and export `KUBEBUILDER_ASSETS` automatically - no hard-coded,
+arch-specific asset path, so they work on arm64/macOS and amd64/Linux alike. A
+bare `go test` of `controllers/` or `pkg/broker/` without `KUBEBUILDER_ASSETS`
+fails in `BeforeSuite`, because envtest then looks in `/usr/local/kubebuilder/bin`.
 
 Because envtest has no kubelet, any test resource you create must still be valid
 to the apiserver. For example, a `StatefulSet`/`Deployment` pod template must
@@ -119,7 +125,9 @@ paths, which was harmless while the directory held only shell scripts and
 unlinted - so the exclusion is gone. `gosec`'s path-and-subprocess rules
 (`G204`, `G301`, `G302`, `G304`, `G306`, `G703`) are excluded for **`hack`'s own
 test files only** (`^hack/.*_test\.go$`): copying a fixture tree into
-`t.TempDir()` and shelling out to the real script is what this harness is for.
+`t.TempDir()` and shelling out to the real script, and running the real
+Makefile with stand-in tools under `t.TempDir()`, is what these harnesses are
+for.
 The scope is deliberately not a bare `_test.go` - that matches every suite in the
 repo and would quietly stop `gosec` reporting these rules in `controllers/`,
 `api/` and `pkg/` as well. Those suites, and all shipped code, still fail the
@@ -156,6 +164,50 @@ non-template file under `install/kubernetes/helm/meshery-operator/`, a rule
 chosen to be independent of what the stamp happens to touch; the exact file list
 and refresh command are in
 [`hack/testdata/meshery/README.md`](../hack/testdata/meshery/README.md).
+
+## Makefile tool targets
+
+`hack/sync_downstream_test.go` also runs two tool targets, and the two
+recipes that run a tool after changing directory, against the real Makefile,
+with `LOCALBIN` and the tool's own variable pointed into a temporary directory
+under names that have a space. They drop an enclosing make's
+`MAKEFLAGS`, so an option such as `make -i test` cannot change how each case's
+make runs, and they pass their own pinned version, so a pin bump never touches
+them. They need `make` and `go` but no network.
+
+- **`make kind`** runs from a temporary directory that stands in for a
+  checkout, with a `curl` stand-in first on `PATH` that records each call. The
+  tests assert that a `KIND` outside `LOCALBIN` is used as supplied (a note when
+  it reports another version, an error when it is not an executable file, never
+  a download), that a missing or older kind inside `LOCALBIN` is downloaded at
+  the pin, to a file other than `kind` in `LOCALBIN`, which make creates before
+  `curl` writes to it and which then replaces `kind` with mode 755, that a
+  relative, `./` or symlinked spelling of `LOCALBIN` counts as inside while a
+  path through `LOCALBIN/..` counts as outside, that a `LOCALBIN/kind` symlink
+  is replaced without writing to the file it points to, that a failed download
+  (a 404, or a transfer cut off partway) fails the target and keeps the older
+  kind with no partial file left in `LOCALBIN`, and that a directory at
+  `LOCALBIN/kind` fails the target untouched.
+- **`make kustomize`** covers the `go-install-versioned` macro behind every Go
+  tool install target (`kustomize`, `controller-gen`, `golangci-lint`,
+  `setup-envtest`), with a `go` stand-in first on `PATH` that records each
+  `go install` and installs nothing. The tests assert that a `KUSTOMIZE` outside
+  `LOCALBIN` is used as supplied and never deleted or installed over (a note
+  when it reports another version, silence at the pin, and the same when the
+  path is spelled through `LOCALBIN/..`), and that a missing file, a file
+  without the execute bit and a directory each fail with a message naming the
+  path.
+- **`make deploy`** and **`make bundle`** run from a temporary directory that
+  stands in for a checkout and holds only `config/manager`, with `kustomize`
+  and `controller-gen` stand-ins in it and `kubectl`, `operator-sdk` and `go`
+  stand-ins first on `PATH`, so they need no cluster and no `operator-sdk`. A
+  `kustomize` stand-in, also on `PATH`, records the directory and arguments of
+  each call. The tests assert that a relative `KUSTOMIZE` (`bin/kustomize`, or
+  a path outside `bin/` with a space), an absolute one and a bare `kustomize`
+  looked up on `PATH` each run `kustomize edit set image` in `config/manager`,
+  then `kustomize build` from the checkout root. The bare-name case skips the
+  install check with `-o kustomize`, since that check reads a bare name as a
+  file in the checkout root.
 
 ## Conventions
 

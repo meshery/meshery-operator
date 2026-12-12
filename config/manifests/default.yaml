@@ -1041,7 +1041,7 @@ spec:
         env:
         - name: MESHSYNC_SERVICE_ACCOUNT
           value: meshery-meshsync
-        image: meshery/meshery-operator:1.0.6
+        image: meshery/meshery-operator:1.0.7
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:
