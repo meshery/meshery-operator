@@ -118,8 +118,13 @@ func (r *MeshSyncReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		return r.handleDeletion(ctx, log, baseResource)
 	}
 
-	if res, err := r.ensureFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
-		return res, err
+	// Kubernetes garbage-collects our dependents through their owner references.
+	// Retire the legacy finalizer on live objects before namespace teardown can
+	// remove the operator. Preserve finalizers installed by other controllers.
+	if util.ContainsFinalizer(baseResource, meshsyncFinalizer) {
+		if res, err := r.removeFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
+			return res, err
+		}
 	}
 	return r.performReconciliation(ctx, log, baseResource)
 
@@ -345,26 +350,6 @@ func (r *MeshSyncReconciler) patchMeshsyncStatus(ctx context.Context, log logr.L
 	return ctrl.Result{}, nil
 }
 
-func (r *MeshSyncReconciler) ensureFinalizer(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
-	if util.ContainsFinalizer(baseResource, meshsyncFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	log.Info("Adding finalizer to meshsync")
-	util.AddFinalizer(baseResource, meshsyncFinalizer)
-	if err := r.Update(ctx, baseResource); err != nil {
-		if kubeerror.IsConflict(err) {
-			log.Error(err, "Conflict while adding finalizer, requeuing to retry")
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		log.Error(err, "Failed to add finalizer")
-		return ctrl.Result{}, err
-	}
-	log.Info("Finalizer added successfully, requeuing for next reconcile")
-	return ctrl.Result{RequeueAfter: 0}, nil
-
-}
-
 func (r *MeshSyncReconciler) handleDeletion(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
 	if !util.ContainsFinalizer(baseResource, meshsyncFinalizer) {
 		log.Info("meshsync resource is being deleted (no finalizers)")
@@ -392,7 +377,7 @@ func (r *MeshSyncReconciler) removeFinalizer(ctx context.Context, log logr.Logge
 		log.Error(err, "Failed to remove finalizer")
 		return ctrl.Result{}, err
 	}
-	log.Info("MeshSync finalizers executed successfully, resource will be deleted")
+	log.Info("MeshSync legacy finalizer removed")
 	return ctrl.Result{}, nil
 }
 

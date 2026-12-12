@@ -661,6 +661,27 @@ meshery/meshsync:$MESHSYNC_DEFAULT"
   kubectl --namespace "$OPERATOR_NAMESPACE" get brokers,meshsyncs
 }
 
+assert_namespace_deletion() {
+  local ctx="kind-$CLUSTER_NAME"
+  # Stop the controller with both resources present to reproduce the teardown race.
+  kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get broker meshery-broker
+  kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get meshsync meshery-meshsync
+  kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" scale deploy/meshery-operator --replicas=0
+  # A pod may already be gone by the first poll. An empty list means success.
+  local pods deadline=$((SECONDS + 90))
+  while true; do
+    pods=$(kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" --request-timeout=10s \
+      get pods -l app=meshery,component=operator -o name) || return 1
+    [[ -z "$pods" ]] && break
+    if (( SECONDS >= deadline )); then
+      echo "Timed out waiting for operator pods to terminate: $pods" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  kubectl --context "$ctx" delete namespace "$OPERATOR_NAMESPACE" --timeout=120s
+}
+
 cleanup() {
   echo "🧹 Cleaning up..."
 
@@ -701,7 +722,7 @@ debug_output() {
 }
 
 print_help() {
-  echo "Usage: $0 {check_dependencies|setup|assert|cleanup|debug|help}"
+  echo "Usage: $0 {check_dependencies|setup|assert|assert-namespace-deletion|cleanup|debug|help}"
 }
 
 # Main dispatcher
@@ -714,6 +735,9 @@ case "$1" in
     ;;
   assert)
     assert_resources
+    ;;
+  assert-namespace-deletion)
+    assert_namespace_deletion
     ;;
   cleanup)
     cleanup
