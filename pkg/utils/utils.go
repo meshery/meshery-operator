@@ -25,3 +25,11 @@ func Marshal(obj interface{}) (string, error) {
 	}
 	return string(result), nil
 }
+
+// ErrorString returns err.Error(), or an empty string when err is nil.
+func ErrorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
