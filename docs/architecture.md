@@ -77,8 +77,10 @@ Both reconcilers follow the same shape (`Reconcile` → main reconcile
 - **Deletion** - Kubernetes garbage-collects owned resources through controller
   owner references, including when the operator disappears during namespace
   deletion. On upgrade, reconciliation removes the operator's legacy finalizer
-  from live Broker and MeshSync objects. Objects already terminating with that
-  finalizer complete their original cleanup path.
+  from live Broker and MeshSync objects. Let the upgraded operator reconcile
+  existing objects before deleting the namespace. If an object is already
+  terminating with the legacy finalizer, a running operator must complete
+  cleanup before namespace deletion can finish.
 - **Typed status `Conditions`** via `meta.SetStatusCondition`.
 - **An "update existing owned object" path** - on reconcile, existing owned
   objects are synced toward the desired spec.

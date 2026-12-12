@@ -667,7 +667,18 @@ assert_namespace_deletion() {
   kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get broker meshery-broker
   kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get meshsync meshery-meshsync
   kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" scale deploy/meshery-operator --replicas=0
-  kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" wait --for=delete pod -l app=meshery,component=operator --timeout=90s
+  # A pod may already be gone by the first poll. An empty list means success.
+  local pods deadline=$((SECONDS + 90))
+  while true; do
+    pods=$(kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" --request-timeout=10s \
+      get pods -l app=meshery,component=operator -o name) || return 1
+    [[ -z "$pods" ]] && break
+    if (( SECONDS >= deadline )); then
+      echo "Timed out waiting for operator pods to terminate: $pods" >&2
+      return 1
+    fi
+    sleep 1
+  done
   kubectl --context "$ctx" delete namespace "$OPERATOR_NAMESPACE" --timeout=120s
 }
 
