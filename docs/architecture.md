@@ -71,11 +71,14 @@ so the webhook must be running for either version to be served.
 
 ## Controllers (`controllers/`)
 
-Both reconcilers follow the same shape (`Reconcile` → finalizer → main reconcile
+Both reconcilers follow the same shape (`Reconcile` → main reconcile
 → health check → status patch) and implement:
 
-- **Finalizers** - owned objects are cleaned up on delete before the finalizer
-  clears.
+- **Deletion** - Kubernetes garbage-collects owned resources through controller
+  owner references, including when the operator disappears during namespace
+  deletion. On upgrade, reconciliation removes the operator's legacy finalizer
+  from live Broker and MeshSync objects. Objects already terminating with that
+  finalizer complete their original cleanup path.
 - **Typed status `Conditions`** via `meta.SetStatusCondition`.
 - **An "update existing owned object" path** - on reconcile, existing owned
   objects are synced toward the desired spec.

@@ -316,6 +316,7 @@ var _ = Describe("The test cases for customize resource: Broker's controller ", 
 			broker := &v1alpha1.Broker{}
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: defaultNamespace, Namespace: namespace}, broker)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(broker.GetFinalizers()).ShouldNot(ContainElement(brokerFinalizer))
 			Expect(k8sClient.Delete(ctx, broker)).Should(Succeed())
 		})
 	})
