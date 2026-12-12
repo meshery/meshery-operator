@@ -70,6 +70,11 @@ make integration-tests-run
 make integration-tests-cleanup
 ```
 
+By default, `make integration-tests-run` stops the operator and deletes the
+operator namespace. Run `make integration-tests-setup` again before repeating
+the test. Use `REUSE_CLUSTER=1 make integration-tests-run` to skip teardown
+and keep the workloads available for debugging.
+
 ### Fast local iteration (build → deploy → test → repeat)
 
 ```bash
