@@ -522,8 +522,11 @@ integration-tests-cleanup: ## Clean up integration tests (stop the cluster, remo
 	./integration-tests/main.sh cleanup
 
 .PHONY: integration-tests-run
-integration-tests-run: ## Run integration tests (assert Broker and MeshSync deploy properly).
+integration-tests-run: ## Verify workloads and namespace teardown on the disposable test cluster.
 	./integration-tests/main.sh assert
+ifneq ($(REUSE_CLUSTER),1)
+	./integration-tests/main.sh assert-namespace-deletion
+endif
 
 .PHONY: integration-tests-setup-debug-output
 integration-tests-setup-debug-output: ## Dump cluster state to help debug integration tests.

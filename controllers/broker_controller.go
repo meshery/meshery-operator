@@ -94,9 +94,13 @@ func (r *BrokerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 		return r.handleDeletion(ctx, log, baseResource)
 	}
 
-	// finalizer exists
-	if res, err := r.ensureFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
-		return res, err
+	// Kubernetes garbage-collects our dependents through their owner references.
+	// Retire the legacy finalizer on live objects before namespace teardown can
+	// remove the operator. Preserve finalizers installed by other controllers.
+	if controllerutil.ContainsFinalizer(baseResource, brokerFinalizer) {
+		if res, err := r.removeFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
+			return res, err
+		}
 	}
 
 	// main reconciliation
@@ -144,28 +148,7 @@ func (r *BrokerReconciler) removeFinalizer(ctx context.Context, log logr.Logger,
 		log.Error(err, "Failed to remove finalizer")
 		return ctrl.Result{}, err
 	}
-	log.Info("Broker finalizers executed successfully, resource will be deleted")
-	return ctrl.Result{RequeueAfter: 0}, nil
-}
-
-// ensureFinalizer adds the finalizer if it doesn't exist
-func (r *BrokerReconciler) ensureFinalizer(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) (ctrl.Result, error) {
-	if controllerutil.ContainsFinalizer(baseResource, brokerFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	log.Info("Adding finalizer to broker")
-	controllerutil.AddFinalizer(baseResource, brokerFinalizer)
-	if err := r.Update(ctx, baseResource); err != nil {
-		if kubeerror.IsConflict(err) {
-			log.Error(err, "Conflict while adding finalizer, requeuing to retry")
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		log.Error(err, "Failed to add finalizer")
-		return ctrl.Result{}, err
-	}
-
-	log.Info("Finalizer added successfully, requeuing for next reconcile")
+	log.Info("Broker legacy finalizer removed")
 	return ctrl.Result{RequeueAfter: 0}, nil
 }
 
