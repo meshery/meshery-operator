@@ -83,15 +83,15 @@ controller-runtime's default, pinned by a test).
 | `ENABLE_WEBHOOKS` | Serving certificate | Result |
 |---|---|---|
 | `true` (any `strconv.ParseBool` true form) | cert and key present | Webhooks served. |
-| `true` | either file absent | Exit with MeshKit error `1023`. Explicitly enabled without a certificate is a misconfiguration. |
+| `true` | either file absent | Exit with MeshKit error `1027`. Explicitly enabled without a certificate is a misconfiguration. |
 | `false` (any false form) | not inspected | Webhooks not served. |
 | unset or empty | cert and key present | Webhooks served. |
 | unset or empty | both absent | Webhooks not served; a `WARNING: conversion webhooks disabled` line is logged with the reason and the directory. |
-| unset or empty | only one present | Exit with MeshKit error `1024` (a broken mount, not an absent one). |
-| anything else | not inspected | Exit with MeshKit error `1022`. |
+| unset or empty | only one present | Exit with MeshKit error `1028` (a broken mount, not an absent one). |
+| anything else | not inspected | Exit with MeshKit error `1026`. |
 
 A certificate path that exists but cannot be inspected, or is a directory,
-exits with `1025` in every mode that inspects it.
+exits with `1029` in every mode that inspects it.
 
 The unset row is the fail-safe one. Operator Helm charts older than `v1.0.51`
 set no `ENABLE_WEBHOOKS`, mount no certificate, and pull the moving
