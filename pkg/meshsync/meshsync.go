@@ -222,12 +222,13 @@ func servesHealthEndpoints(version string) bool {
 // in place when no endpoint has been derived yet. With a tokenSecret, the token
 // is referenced as $(NATS_TOKEN) userinfo and NATS_TOKEN is sourced from the
 // Secret; NATS_TOKEN is placed before BROKER_URL because $(VAR) references only
-// expand when VAR is defined earlier in the env list.
+// expand when VAR is defined earlier in the env list. The URL itself is escaped
+// first (escapeEnvValue), so that reference is the only one Kubernetes expands.
 func setBrokerURL(container *corev1.Container, rawURL, tokenSecret string) {
 	if rawURL == "" {
 		return
 	}
-	value := ensureNatsScheme(rawURL)
+	value := escapeEnvValue(ensureNatsScheme(rawURL))
 	if tokenSecret == "" {
 		container.Env = removeEnv(container.Env, natsTokenEnv)
 		setEnvValue(container, brokerURLEnv, value)
@@ -270,6 +271,15 @@ func removeEnv(env []corev1.EnvVar, names ...string) []corev1.EnvVar {
 		}
 	}
 	return out
+}
+
+// escapeEnvValue makes a literal survive the expansion Kubernetes applies to a
+// container's env values, where "$$" becomes "$" and "$(VAR)" is replaced by
+// the variable. A custom broker URL may carry either in its password ("$" is a
+// valid userinfo character), and would otherwise reach MeshSync as a different
+// password. Doubling each "$" is the escape Kubernetes defines for it.
+func escapeEnvValue(value string) string {
+	return strings.ReplaceAll(value, "$", "$$")
 }
 
 // withTokenUserinfo splices the $(NATS_TOKEN) reference into the URL as
