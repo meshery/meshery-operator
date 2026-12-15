@@ -125,8 +125,12 @@ generation only when the StatefulSet returned by Server-Side Apply has observed
 its generation and has all desired replicas updated and ready on the same
 revision. During a rollout, available replicas can still serve the published
 endpoint while the Broker reports `Ready=False` with `RolloutInProgress`.
-`pkg/meshsync/meshsync.go` injects the broker URL and checks health. MeshSync's
-container probes are version-gated (`applyProbes`): pods
+`pkg/meshsync/meshsync.go` injects the broker URL and checks health. The
+MeshSync controller applies the same rule to its Deployment: `Ready=True` for
+the current generation needs the Deployment returned by Server-Side Apply to
+have observed its generation with every desired replica updated, ready and
+available; until then MeshSync reports `Ready=False` with `RolloutInProgress`.
+MeshSync's container probes are version-gated (`applyProbes`): pods
 running MeshSync ≥ v1.0.1 - the first release that serves `/healthz` (liveness)
 and `/readyz` (readiness, 503 until the broker connects) on the client port -
 get httpGet probes, while older images, moving channel tags a user pins

@@ -881,7 +881,7 @@ func TestMeshSyncReconcileAppliesServiceAccount(t *testing.T) {
 				},
 			})
 			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), ServiceAccountName: configured}
-			if err := r.reconcileMeshsync(context.Background(), m); err != nil {
+			if _, err := r.reconcileMeshsync(context.Background(), m); err != nil {
 				t.Fatal(err)
 			}
 			if applied == nil {
