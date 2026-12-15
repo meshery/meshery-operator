@@ -37,9 +37,13 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // BrokerReconciler reconciles a Broker object
@@ -342,7 +346,43 @@ func (r *BrokerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.Secret{}).
+		// Owns sees only the Secrets the Broker controls. A credential Secret that
+		// another controller owns (an ExternalSecret, for example) keeps that owner,
+		// so watch the credential Secrets by name as well: NATS must restart with a
+		// new token, as MeshSync does.
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.brokersForAuthSecret),
+			builder.WithPredicates(predicate.NewPredicateFuncs(isBrokerAuthSecret)),
+		).
 		Complete(r)
+}
+
+// isBrokerAuthSecret reports whether obj is one of the Secrets that hold the
+// NATS credentials.
+func isBrokerAuthSecret(obj client.Object) bool {
+	return obj != nil && (obj.GetName() == brokerpackage.AuthSecretName || obj.GetName() == brokerpackage.RouteAuthSecretName)
+}
+
+// brokersForAuthSecret maps an event on a NATS credential Secret to the Brokers
+// in its namespace.
+func (r *BrokerReconciler) brokersForAuthSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+	if !isBrokerAuthSecret(obj) || obj.GetNamespace() == "" {
+		return nil
+	}
+	var brokers mesheryv1alpha1.BrokerList
+	if err := r.List(ctx, &brokers, client.InNamespace(obj.GetNamespace())); err != nil {
+		r.Log.Error(err, "unable to list Brokers for auth Secret watch", "secret", obj.GetName(), "namespace", obj.GetNamespace())
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(brokers.Items))
+	for i := range brokers.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+			Name:      brokers.Items[i].Name,
+			Namespace: brokers.Items[i].Namespace,
+		}})
+	}
+	return requests
 }
 
 func (r *BrokerReconciler) Cleanup(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
@@ -452,11 +492,12 @@ func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource 
 	}
 	if err := r.Create(ctx, secret); err != nil {
 		if kubeerror.IsAlreadyExists(err) {
-			// Created at the same moment elsewhere: use the token stored there.
+			// Created at the same moment elsewhere: repair it like any existing
+			// Secret, then use the token stored there.
 			if getErr := r.Get(ctx, key, existing); getErr != nil {
 				return nil, ErrGetBroker(getErr)
 			}
-			return existing.Data["token"], nil
+			return r.reconcileExistingBrokerSecret(ctx, baseResource, existing)
 		}
 		return nil, ErrCreateBroker(err)
 	}
