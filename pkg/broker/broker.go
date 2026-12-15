@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -189,6 +190,31 @@ func GenerateToken() (string, error) {
 		return "", err
 	}
 	return tokenPrefix + hex.EncodeToString(b), nil
+}
+
+// AuthHash returns a short, stable hash of NATS credentials for
+// AuthHashAnnotation. It changes whenever one of them changes, without
+// revealing them.
+func AuthHash(credentials ...[]byte) string {
+	h := sha256.New()
+	for _, credential := range credentials {
+		// The length prefix keeps ("ab", "c") and ("a", "bc") apart.
+		_, _ = fmt.Fprintf(h, "%d:", len(credential)) // a hash never fails to write
+		h.Write(credential)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// SetAuthHash records hash in the AuthHashAnnotation of a pod template. An
+// empty hash, when no token is in use, leaves the template unchanged.
+func SetAuthHash(template *corev1.PodTemplateSpec, hash string) {
+	if hash == "" {
+		return
+	}
+	if template.Annotations == nil {
+		template.Annotations = map[string]string{}
+	}
+	template.Annotations[AuthHashAnnotation] = hash
 }
 
 // BuildAuthSecret constructs the meshery-nats-auth Secret holding the NATS token

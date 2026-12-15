@@ -64,6 +64,12 @@ const (
 
 	// RouteAuthSecretName is the broker-only Secret for NATS cluster routes.
 	RouteAuthSecretName = "meshery-nats-route-auth" //nolint:gosec // G101: the Secret object's name, not a credential
+
+	// AuthHashAnnotation is set on the pod templates of NATS and MeshSync to a
+	// hash of the NATS credentials they read from Secrets. Both read them through
+	// environment variables, which Kubernetes resolves only when a container
+	// starts, so a changed hash rolls the pods out and they pick up the new token.
+	AuthHashAnnotation = "meshery.io/nats-auth-hash"
 )
 
 var (
