@@ -39,6 +39,7 @@ import (
 )
 
 const (
+	otherFinalizer          = "example.org/keep"
 	testStatefulSetResource = "statefulsets"
 	testDeploymentResource  = "deployments"
 )
@@ -88,7 +89,7 @@ func TestHealthCheckRequeueContract(t *testing.T) {
 
 	t.Run("BrokerReconciler unready StatefulSet requeues after 5s without error", func(t *testing.T) {
 		b := &mesheryv1alpha1.Broker{
-			ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, Finalizers: []string{brokerFinalizer}},
+			ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, Finalizers: []string{brokerFinalizer, otherFinalizer}},
 			Spec:       mesheryv1alpha1.BrokerSpec{Size: 1},
 		}
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.Broker{}).WithObjects(b).Build()
@@ -101,6 +102,9 @@ func TestHealthCheckRequeueContract(t *testing.T) {
 		current := &mesheryv1alpha1.Broker{}
 		if getErr := c.Get(context.Background(), client.ObjectKeyFromObject(b), current); getErr != nil {
 			t.Fatal(getErr)
+		}
+		if len(current.Finalizers) != 1 || current.Finalizers[0] != otherFinalizer {
+			t.Fatalf("finalizers after reconcile = %v, want only %s", current.Finalizers, otherFinalizer)
 		}
 		ready := meta.FindStatusCondition(current.Status.Conditions, "Ready")
 		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != healthCheckFailedReason {
@@ -131,7 +135,7 @@ func TestHealthCheckRequeueContract(t *testing.T) {
 
 	t.Run("MeshSyncReconciler unready Deployment requeues after 5s without error", func(t *testing.T) {
 		m := &mesheryv1alpha1.MeshSync{
-			ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testMesheryNamespace, Finalizers: []string{meshsyncFinalizer}},
+			ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testMesheryNamespace, Finalizers: []string{meshsyncFinalizer, otherFinalizer}},
 			Spec: mesheryv1alpha1.MeshSyncSpec{
 				Size: 1,
 				Broker: mesheryv1alpha1.MeshsyncBroker{
@@ -149,6 +153,9 @@ func TestHealthCheckRequeueContract(t *testing.T) {
 		current := &mesheryv1alpha1.MeshSync{}
 		if getErr := c.Get(context.Background(), client.ObjectKeyFromObject(m), current); getErr != nil {
 			t.Fatal(getErr)
+		}
+		if len(current.Finalizers) != 1 || current.Finalizers[0] != otherFinalizer {
+			t.Fatalf("finalizers after reconcile = %v, want only %s", current.Finalizers, otherFinalizer)
 		}
 		ready := meta.FindStatusCondition(current.Status.Conditions, meshsyncReadyCondition)
 		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != healthCheckFailedReason {

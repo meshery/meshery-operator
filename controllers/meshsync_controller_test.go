@@ -123,6 +123,7 @@ var _ = Describe("The test cases for customize resource: MeshSync's controller "
 			meshSync := &v1alpha1.MeshSync{}
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: defaultNamespace, Namespace: namespace}, meshSync)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(meshSync.GetFinalizers()).ShouldNot(ContainElement(meshsyncFinalizer))
 			Expect(k8sClient.Delete(ctx, meshSync)).Should(Succeed())
 		})
 	})
