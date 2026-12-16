@@ -102,6 +102,7 @@ func TestBrokerURLSurvivesEnvExpansion(t *testing.T) {
 		"single dollar in the password":      "nats://meshsync:pa$word@nats.example.com:4222",
 		"dollar at the end of the password":  "tls://meshsync:secret$@nats.example.com:4222",
 		"no dollar":                          "nats://meshsync:secret@nats.example.com:4222",
+		"escaped dollar before a reference":  "nats://meshsync:$$$(KUBERNETES_SERVICE_HOST)@nats.example.com:4222",
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := &mesheryv1alpha1.MeshSync{
