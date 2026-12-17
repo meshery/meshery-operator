@@ -920,7 +920,7 @@ func TestEnsureAuthSecret(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-			if err := r.ensureAuthSecret(ctx, broker); err != nil {
+			if _, err := r.ensureAuthSecret(ctx, broker); err != nil {
 				t.Fatalf("ensureAuthSecret: %v", err)
 			}
 
@@ -979,7 +979,7 @@ func TestEnsureAuthSecretOwnership(t *testing.T) {
 		})
 		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-		if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		if _, err := r.ensureAuthSecret(ctx, broker); err != nil {
 			t.Fatalf("ensureAuthSecret: %v", err)
 		}
 		if updateCount != 0 {
@@ -1005,7 +1005,7 @@ func TestEnsureAuthSecretOwnership(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, clientSecret, routeSecret).Build()
 		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-		if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		if _, err := r.ensureAuthSecret(ctx, broker); err != nil {
 			t.Fatalf("ensureAuthSecret: %v", err)
 		}
 
@@ -1076,7 +1076,7 @@ func TestEnsureAuthSecretExternalOwnership(t *testing.T) {
 			})
 			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-			if err := r.ensureAuthSecret(ctx, broker); err != nil {
+			if _, err := r.ensureAuthSecret(ctx, broker); err != nil {
 				t.Fatalf("ensureAuthSecret: %v", err)
 			}
 			if updateCount != tc.wantUpdates {
@@ -1118,7 +1118,7 @@ func TestEnsureBrokerRouteSecret(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, clientSecret).Build()
 	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+	if _, err := r.ensureAuthSecret(ctx, broker); err != nil {
 		t.Fatal(err)
 	}
 	routeSecret := &corev1.Secret{}
@@ -1127,7 +1127,7 @@ func TestEnsureBrokerRouteSecret(t *testing.T) {
 	}
 
 	broker.Spec.Size = 3
-	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+	if _, err := r.ensureAuthSecret(ctx, broker); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(ctx, routeKey, routeSecret); err != nil {
@@ -1144,7 +1144,7 @@ func TestEnsureBrokerRouteSecret(t *testing.T) {
 	if err := c.Update(ctx, routeSecret); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+	if _, err := r.ensureAuthSecret(ctx, broker); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(ctx, routeKey, routeSecret); err != nil {

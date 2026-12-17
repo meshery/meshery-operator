@@ -588,6 +588,87 @@ var _ = Describe("Controller update reconciliation", func() {
 		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
 	})
 
+	It("restarts NATS when an auth Secret that another controller owns gets a new token", func() {
+		namespace := fmt.Sprintf("broker-external-secret-%d", GinkgoRandomSeed())
+		createNamespace(namespace)
+
+		By("creating the auth Secret under an ExternalSecret, which keeps it as controller")
+		external := true
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      brokerpackage.AuthSecretName,
+				Namespace: namespace,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "external-secrets.io/v1beta1",
+					Kind:       "ExternalSecret",
+					Name:       "nats-auth",
+					UID:        "external-secret-uid",
+					Controller: &external,
+				}},
+			},
+			Data: map[string][]byte{authTokenKey: []byte("external-one")},
+		}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+
+		broker := &mesheryv1alpha1.Broker{
+			ObjectMeta: metav1.ObjectMeta{Name: "broker-external-secret", Namespace: namespace},
+			Spec:       mesheryv1alpha1.BrokerSpec{Size: 1},
+		}
+		Expect(k8sClient.Create(ctx, broker)).To(Succeed())
+
+		statefulSetKey := types.NamespacedName{Name: natsObjectName, Namespace: namespace}
+		expectHash := func(token string) {
+			Eventually(func(g Gomega) {
+				statefulSet := &appsv1.StatefulSet{}
+				g.Expect(k8sClient.Get(ctx, statefulSetKey, statefulSet)).To(Succeed())
+				g.Expect(statefulSet.Spec.Template.Annotations).To(HaveKeyWithValue(
+					brokerpackage.AuthHashAnnotation, brokerpackage.AuthHash([]byte(token))))
+			}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+		}
+		expectHash("external-one")
+
+		By("driving the NATS rollout to completion because envtest has no kubelet, so the Broker settles")
+		one := int32(1)
+		Eventually(func() error {
+			current := &appsv1.StatefulSet{}
+			if err := k8sClient.Get(ctx, statefulSetKey, current); err != nil {
+				return err
+			}
+			current.Status.ObservedGeneration = current.Generation
+			current.Status.Replicas, current.Status.ReadyReplicas, current.Status.UpdatedReplicas = one, one, one
+			current.Status.CurrentRevision, current.Status.UpdateRevision = "external-one", "external-one"
+			return k8sClient.Status().Update(ctx, current)
+		}, 5*time.Second, 100*time.Millisecond).Should(Succeed())
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.Broker{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: broker.Name, Namespace: namespace}, current)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(current.Status.Conditions, "Ready")).To(BeTrue())
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("letting the health retries queued before the rollout finished run out")
+		Consistently(func(g Gomega) {
+			statefulSet := &appsv1.StatefulSet{}
+			g.Expect(k8sClient.Get(ctx, statefulSetKey, statefulSet)).To(Succeed())
+			g.Expect(statefulSet.Spec.Template.Annotations).To(HaveKeyWithValue(
+				brokerpackage.AuthHashAnnotation, brokerpackage.AuthHash([]byte("external-one"))))
+		}, 7*time.Second, 500*time.Millisecond).Should(Succeed())
+
+		By("rotating the token the way the external controller would")
+		Eventually(func() error {
+			current := &corev1.Secret{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: namespace}, current); err != nil {
+				return err
+			}
+			current.Data = map[string][]byte{authTokenKey: []byte("external-two")}
+			return k8sClient.Update(ctx, current)
+		}, 5*time.Second, 100*time.Millisecond).Should(Succeed())
+		expectHash("external-two")
+
+		current := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: namespace}, current)).To(Succeed())
+		Expect(metav1.GetControllerOf(current).Kind).To(Equal("ExternalSecret"))
+	})
+
 	It("reports ReconciliationFailed when the broker auth Secret has no token and recovers when repaired", func() {
 		brokerNs := fmt.Sprintf("br-token-guard-%d", GinkgoRandomSeed())
 		meshsyncNs := fmt.Sprintf("ms-token-guard-%d", GinkgoRandomSeed())
