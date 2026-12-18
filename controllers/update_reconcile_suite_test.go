@@ -78,7 +78,9 @@ var _ = Describe("Controller update reconciliation", func() {
 			Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
 
 			By("simulating a ready MeshSync Deployment in envtest")
-			Eventually(func() error {
+			// envtest has no Deployment controller, so each applied spec has to
+			// be reported as rolled out before MeshSync can become Ready.
+			markRolledOut := func() error {
 				deployment := &appsv1.Deployment{}
 				if err := k8sClient.Get(ctx, key, deployment); err != nil {
 					return err
@@ -86,8 +88,11 @@ var _ = Describe("Controller update reconciliation", func() {
 				deployment.Status.ObservedGeneration = deployment.Generation
 				deployment.Status.Replicas = 1
 				deployment.Status.ReadyReplicas = 1
+				deployment.Status.UpdatedReplicas = 1
+				deployment.Status.AvailableReplicas = 1
 				return k8sClient.Status().Update(ctx, deployment)
-			}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+			}
+			Eventually(markRolledOut, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 
 			expectEndpoint := func(port int) {
 				wantURL := natsURL(net.JoinHostPort(service.Spec.ClusterIP, strconv.Itoa(port)))
@@ -98,6 +103,7 @@ var _ = Describe("Controller update reconciliation", func() {
 					g.Expect(deployment.Spec.Template.Spec.Containers[0].Env).To(ContainElement(
 						corev1.EnvVar{Name: testBrokerURLEnv, Value: wantURL},
 					))
+					g.Expect(markRolledOut()).To(Succeed())
 
 					current := &mesheryv1alpha1.MeshSync{}
 					g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
@@ -461,6 +467,7 @@ var _ = Describe("Controller update reconciliation", func() {
 			deploy.Status.Replicas = 1
 			deploy.Status.ReadyReplicas = 1
 			deploy.Status.UpdatedReplicas = 1
+			deploy.Status.AvailableReplicas = 1
 			return k8sClient.Status().Update(ctx, deploy)
 		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 
@@ -558,6 +565,7 @@ var _ = Describe("Controller update reconciliation", func() {
 			deploy.Status.Replicas = 1
 			deploy.Status.ReadyReplicas = 1
 			deploy.Status.UpdatedReplicas = 1
+			deploy.Status.AvailableReplicas = 1
 			return k8sClient.Status().Update(ctx, deploy)
 		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 
@@ -680,6 +688,7 @@ var _ = Describe("Controller update reconciliation", func() {
 			deploy.Status.Replicas = 1
 			deploy.Status.ReadyReplicas = 1
 			deploy.Status.UpdatedReplicas = 1
+			deploy.Status.AvailableReplicas = 1
 			return k8sClient.Status().Update(ctx, deploy)
 		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 

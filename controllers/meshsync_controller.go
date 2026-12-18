@@ -287,31 +287,44 @@ func (r *MeshSyncReconciler) performReconciliation(ctx context.Context, log logr
 	}
 
 	// Deploy meshsync resources
-	if result, err := r.deployMeshsyncResources(ctx, log, baseResource); err != nil {
-		return result, err
+	rolloutComplete, err := r.deployMeshsyncResources(ctx, log, baseResource)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
-	// Check meshsync health
+	// Check meshsync health first. With fewer ready replicas than desired, also
+	// once a rollout has removed the old pod (maxSurge 0), it records
+	// HealthCheckFailed with the ready count: the Deployment status cannot tell
+	// that from a pod that failed after a finished rollout.
 	if retryAfter, healthErr := r.checkMeshsyncHealthStatus(ctx, baseResource); healthErr != nil {
 		return healthCheckResult(log, retryAfter, healthErr)
 	}
 
-	// Update status to Ready
-	if err := r.updateStatusCondition(ctx, baseResource, meshsyncReadyCondition, v1.ConditionTrue, "ReconciliationSuccessful", "meshsync reconciled successfully"); err != nil {
-		log.Error(err, "Failed to update meshsync status to Ready")
+	// Update status to Ready. Until the rollout completes, pods of the previous
+	// spec can be the ready ones; the owned Deployment's status updates will
+	// trigger reconciliation.
+	status, reason, message := v1.ConditionTrue, "ReconciliationSuccessful", "meshsync reconciled successfully"
+	if !rolloutComplete {
+		status, reason, message = v1.ConditionFalse, "RolloutInProgress", "Waiting for the MeshSync Deployment rollout to complete"
+	}
+	if err := r.updateStatusCondition(ctx, baseResource, meshsyncReadyCondition, status, reason, message); err != nil {
+		log.Error(err, "Failed to update meshsync Ready condition")
 	}
 
 	// Patch the meshsync resource status
 	return r.patchMeshsyncStatus(ctx, log, baseResource)
 }
 
-func (r *MeshSyncReconciler) deployMeshsyncResources(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
-	if err := r.reconcileMeshsync(ctx, baseResource); err != nil {
+// deployMeshsyncResources applies the MeshSync workload and reports whether
+// its Deployment has finished rolling out.
+func (r *MeshSyncReconciler) deployMeshsyncResources(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (bool, error) {
+	rolloutComplete, err := r.reconcileMeshsync(ctx, baseResource)
+	if err != nil {
 		log.Error(err, "Meshsync reconciliation failed")
 		_ = r.updateStatusCondition(ctx, baseResource, meshsyncReadyCondition, v1.ConditionFalse, "ReconciliationFailed", err.Error())
-		return ctrl.Result{}, err
+		return false, err
 	}
-	return ctrl.Result{}, nil
+	return rolloutComplete, nil
 }
 
 func (r *MeshSyncReconciler) checkMeshsyncHealthStatus(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) (time.Duration, error) {
@@ -551,21 +564,25 @@ func sanitizePublishingURL(rawURL string) string {
 // reconcileMeshsync drives the MeshSync Deployment to its desired state with a
 // single Server-Side Apply, mirroring the Broker controller. SSA avoids the
 // read-modify-DeepEqual hot-loop and lets the API server keep its defaulted
-// fields (WS-3 §4.3 #13, §6.2.2).
-func (r *MeshSyncReconciler) reconcileMeshsync(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) error {
+// fields (WS-3 §4.3 #13, §6.2.2). The return value reports whether the
+// Deployment has finished rolling out.
+func (r *MeshSyncReconciler) reconcileMeshsync(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) (bool, error) {
 	tokenSecret, err := r.ensureBrokerTokenSecret(ctx, baseResource)
 	if err != nil {
-		return ErrReconcileMeshsync(err)
+		return false, ErrReconcileMeshsync(err)
 	}
 	desired := meshsyncpackage.GetServerObject(baseResource, tokenSecret, meshsyncpackage.WithServiceAccountName(r.ServiceAccountName))
 	desired.SetNamespace(baseResource.Namespace)
 	if err := util.SetControllerReference(baseResource, desired, r.Scheme); err != nil {
-		return ErrReconcileMeshsync(err)
+		return false, ErrReconcileMeshsync(err)
 	}
 	if err := r.apply(ctx, desired); err != nil {
-		return ErrReconcileMeshsync(err)
+		return false, ErrReconcileMeshsync(err)
 	}
-	return nil
+	// Apply returns the accepted spec and status. The informer cache may
+	// still report a complete rollout for the previous spec.
+	workload, ok := desired.(*appsv1.Deployment)
+	return ok && workload.Spec.Replicas != nil && meshSyncDeploymentRolloutComplete(workload, *workload.Spec.Replicas), nil
 }
 
 // apply performs a Server-Side Apply of the MeshSync Deployment using a stable
