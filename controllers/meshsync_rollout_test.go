@@ -19,6 +19,7 @@ package controllers
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/meshery/meshery-operator/api/v1alpha1"
@@ -41,18 +42,23 @@ const testReadySuccessReason = "ReconciliationSuccessful"
 // reports Ready=True only once the Deployment returned by Server-Side Apply has
 // observed that generation and runs every desired replica on the new spec. The
 // pod of the previous spec stays ready while the rollout starts, so the ready
-// replica count alone cannot tell the two apart.
+// replica count alone cannot tell the two apart. Once the old pod is gone
+// (maxSurge 0) and the new one is not ready yet, the health check runs first and
+// reports HealthCheckFailed with a timed retry: from the Deployment status that
+// state is the same as a pod that fails after a finished rollout.
 func TestMeshSyncReadyTracksDeploymentRollout(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		observed   int64
-		updated    int32
-		staleCache bool
-		wantReady  bool
+		name           string
+		observed       int64
+		updated        int32
+		staleCache     bool
+		newPodStarting bool
+		wantReady      bool
 	}{
 		{name: "stale Deployment generation", observed: 1, updated: 1},
 		{name: "old pod still ready during rollout", observed: 2},
 		{name: "cache still reports the previous rollout complete", observed: 1, updated: 1, staleCache: true},
+		{name: "old pod gone, new pod not ready yet", observed: 2, updated: 1, newPodStarting: true},
 		{name: "rollout complete", observed: 2, updated: 1, wantReady: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,6 +80,9 @@ func TestMeshSyncReadyTracksDeploymentRollout(t *testing.T) {
 			cached.Status = appsv1.DeploymentStatus{
 				ObservedGeneration: tc.observed, Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1, UpdatedReplicas: tc.updated,
 			}
+			if tc.newPodStarting {
+				cached.Status.ReadyReplicas, cached.Status.AvailableReplicas = 0, 0
+			}
 			applied := cached.DeepCopy()
 			if tc.staleCache {
 				// The cached object's previous rollout is internally complete,
@@ -92,18 +101,23 @@ func TestMeshSyncReadyTracksDeploymentRollout(t *testing.T) {
 				},
 			}).Build()
 			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
-			_, err := r.performReconciliation(t.Context(), logr.Discard(), meshsync.DeepCopy())
+			result, err := r.performReconciliation(t.Context(), logr.Discard(), meshsync.DeepCopy())
 			g.Expect(err).NotTo(HaveOccurred())
 			current := &v1alpha1.MeshSync{}
 			g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(meshsync), current)).To(Succeed())
 			condition := meta.FindStatusCondition(current.Status.Conditions, meshsyncReadyCondition)
 			g.Expect(condition).NotTo(BeNil())
-			wantStatus, wantReason := metav1.ConditionFalse, "RolloutInProgress"
-			if tc.wantReady {
+			wantStatus, wantReason, wantRequeue := metav1.ConditionFalse, "RolloutInProgress", time.Duration(0)
+			switch {
+			case tc.wantReady:
 				wantStatus, wantReason = metav1.ConditionTrue, testReadySuccessReason
+			case tc.newPodStarting:
+				wantReason, wantRequeue = healthCheckFailedReason, healthCheckRetryInterval
+				g.Expect(condition.Message).To(ContainSubstring("0 of 1 replicas ready"))
 			}
 			g.Expect(condition.Status).To(Equal(wantStatus))
 			g.Expect(condition.Reason).To(Equal(wantReason))
+			g.Expect(result.RequeueAfter).To(Equal(wantRequeue))
 			g.Expect(condition.ObservedGeneration).To(Equal(current.Generation))
 			g.Expect(current.Status.PublishingTo).To(Equal(testNatsURL), "the broker endpoint stays published during the rollout")
 		})

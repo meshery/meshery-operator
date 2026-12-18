@@ -292,7 +292,10 @@ func (r *MeshSyncReconciler) performReconciliation(ctx context.Context, log logr
 		return ctrl.Result{}, err
 	}
 
-	// Check meshsync health
+	// Check meshsync health first. With fewer ready replicas than desired, also
+	// once a rollout has removed the old pod (maxSurge 0), it records
+	// HealthCheckFailed with the ready count: the Deployment status cannot tell
+	// that from a pod that failed after a finished rollout.
 	if retryAfter, healthErr := r.checkMeshsyncHealthStatus(ctx, baseResource); healthErr != nil {
 		return healthCheckResult(log, retryAfter, healthErr)
 	}
