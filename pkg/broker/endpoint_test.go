@@ -17,6 +17,7 @@ limitations under the License.
 package broker
 
 import (
+	"context"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -114,5 +115,23 @@ func TestDeriveEndpoint(t *testing.T) {
 				t.Errorf("pending = %v, want %v", pending, tc.wantPending)
 			}
 		})
+	}
+}
+
+func TestBrokerNilGuardsAndAPIServerTrim(t *testing.T) {
+	if got := GetObjects(nil); got != nil {
+		t.Fatalf("GetObjects(nil) = %v, want nil", got)
+	}
+	if got := desiredReplicas(nil); got != 1 {
+		t.Fatalf("desiredReplicas(nil) = %d, want 1", got)
+	}
+	if err := CheckHealth(context.Background(), nil, nil); err == nil {
+		t.Fatalf("CheckHealth(nil, nil) = nil, want error")
+	}
+	if StatefulSetRolloutComplete(nil, 1) {
+		t.Fatalf("StatefulSetRolloutComplete(nil, 1) = true, want false")
+	}
+	if got := apiServerHostOnly("  https://10.20.30.40:6443  "); got != "10.20.30.40" {
+		t.Errorf("apiServerHostOnly trimmed URL = %q, want 10.20.30.40", got)
 	}
 }
