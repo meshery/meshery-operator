@@ -236,10 +236,12 @@ func TestGetServerObjectImage(t *testing.T) {
 
 func TestWithTokenUserinfo(t *testing.T) {
 	cases := map[string]string{ //nolint:gosec // G101: fixture URLs with placeholder userinfo, not credentials
-		"nats://host:4222":            "nats://$(NATS_TOKEN)@host:4222",
-		"tls://host:4222":             "tls://$(NATS_TOKEN)@host:4222",
-		"nats://user:pass@host:4222":  "nats://user:pass@host:4222",
-		"nats://$(NATS_TOKEN)@h:4222": "nats://$(NATS_TOKEN)@h:4222",
+		"nats://host:4222":               "nats://$(NATS_TOKEN)@host:4222",
+		"tls://host:4222":                "tls://$(NATS_TOKEN)@host:4222",
+		"nats://user:pass@host:4222":     "nats://user:pass@host:4222",
+		"nats://$(NATS_TOKEN)@h:4222":    "nats://$(NATS_TOKEN)@h:4222",
+		"nats://host:4222/path?user=a@b": "nats://$(NATS_TOKEN)@host:4222/path?user=a@b",
+		"host:4222":                      "host:4222",
 	}
 	for in, want := range cases {
 		if got := withTokenUserinfo(in); got != want {
@@ -742,5 +744,18 @@ func TestGetServerObjectCustomBrokerURL(t *testing.T) {
 
 	if !foundBrokerURL {
 		t.Errorf("BROKER_URL env var not found in container")
+	}
+}
+
+func TestNilMeshSyncGuards(t *testing.T) {
+	if got := GetObjects(nil, "secret"); got != nil {
+		t.Fatalf("GetObjects(nil) = %v, want nil", got)
+	}
+	dep, ok := GetServerObject(nil, "").(*appsv1.Deployment)
+	if !ok || dep == nil {
+		t.Fatalf("GetServerObject(nil) did not return a Deployment")
+	}
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
+		t.Errorf("desired replicas for nil MeshSync = %v, want 1", dep.Spec.Replicas)
 	}
 }
