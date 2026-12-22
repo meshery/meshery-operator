@@ -84,7 +84,7 @@ controller-runtime's default, pinned by a test).
 |---|---|---|
 | `true` (any `strconv.ParseBool` true form) | cert and key present | Webhooks served. |
 | `true` | either file absent | Exit with MeshKit error `1027`. Explicitly enabled without a certificate is a misconfiguration. |
-| `false` (any false form) | not inspected | Webhooks not served. |
+| `false` (any false form) | not inspected | Webhooks not served; a plain `Conversion webhooks disabled` info line is logged, since this is the chosen setting. |
 | unset or empty | cert and key present | Webhooks served. |
 | unset or empty | both absent | Webhooks not served; a `WARNING: conversion webhooks disabled` line is logged with the reason and the directory. |
 | unset or empty | only one present | Exit with MeshKit error `1028` (a broken mount, not an absent one). |

@@ -78,9 +78,12 @@ func TestResolveWebhookEnablement(t *testing.T) {
 	type want struct {
 		errCode string
 		enabled bool
+		warn    bool
 	}
 	enabled := want{enabled: true}
 	disabled := want{enabled: false}
+	// Off only because no certificate is mounted: the caller logs a warning.
+	disabledWarn := want{enabled: false, warn: true}
 	fails := func(code string) want { return want{errCode: code} }
 
 	cases := []struct {
@@ -90,7 +93,7 @@ func TestResolveWebhookEnablement(t *testing.T) {
 		// Unset: the old-chart case (meshery/meshery#22555). Serve only when the
 		// certificate is fully mounted; run without webhooks when it is absent.
 		{env: "", outcomes: map[certState]want{
-			certNone:      disabled,
+			certNone:      disabledWarn,
 			certBoth:      enabled,
 			certOnly:      fails(ErrWebhookServingCertIncompleteCode),
 			keyOnly:       fails(ErrWebhookServingCertIncompleteCode),
@@ -98,7 +101,7 @@ func TestResolveWebhookEnablement(t *testing.T) {
 		}},
 		// Whitespace-only is treated as unset, not as an invalid value.
 		{env: "  ", outcomes: map[certState]want{
-			certNone: disabled,
+			certNone: disabledWarn,
 			certBoth: enabled,
 		}},
 		// Explicit true: a missing certificate is a misconfiguration.
@@ -178,6 +181,9 @@ func TestResolveWebhookEnablement(t *testing.T) {
 				}
 				if got.Enabled != w.enabled {
 					t.Fatalf("want Enabled=%t, got %+v", w.enabled, got)
+				}
+				if got.Warn != w.warn {
+					t.Fatalf("want Warn=%t, got %+v", w.warn, got)
 				}
 				if got.Reason == "" {
 					t.Fatal("want a Reason for the startup log, got none")

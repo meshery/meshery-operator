@@ -102,6 +102,21 @@ func newManagerOptions(cfg managerConfig, leaderElectionNamespace string) ctrl.O
 	}
 }
 
+// logWebhookEnablement writes the startup line for the webhook decision. The
+// WARNING is only for webhooks that are off because no serving certificate is
+// mounted; ENABLE_WEBHOOKS=false, the Helm chart's default, gets a plain line.
+func logWebhookEnablement(webhooks webhookEnablement, certDir string) {
+	switch {
+	case webhooks.Enabled:
+		setupLog.Info("Conversion webhooks enabled", "reason", webhooks.Reason, "certDir", certDir)
+	case webhooks.Warn:
+		setupLog.Info("WARNING: conversion webhooks disabled; the manager runs without them",
+			"reason", webhooks.Reason, "certDir", certDir)
+	default:
+		setupLog.Info("Conversion webhooks disabled", "reason", webhooks.Reason)
+	}
+}
+
 func init() {
 	// +kubebuilder:scaffold:scheme
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -127,12 +142,7 @@ func main() {
 		setupLog.Error(err, "unable to configure the conversion webhooks", "code", meshkiterrors.GetCode(err))
 		os.Exit(1)
 	}
-	if webhooks.Enabled {
-		setupLog.Info("Conversion webhooks enabled", "reason", webhooks.Reason, "certDir", webhookOpts.CertDir)
-	} else {
-		setupLog.Info("WARNING: conversion webhooks disabled; the manager runs without them",
-			"reason", webhooks.Reason, "certDir", webhookOpts.CertDir)
-	}
+	logWebhookEnablement(webhooks, webhookOpts.CertDir)
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), newManagerOptions(cfg, leaderElectionNamespace))
 	if err != nil {

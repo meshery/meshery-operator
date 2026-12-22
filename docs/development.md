@@ -123,7 +123,7 @@ so the manager logs `WARNING: conversion webhooks disabled` and runs without
 them. `make install` applies the CRDs with conversion strategy `Webhook`, so
 in that state the API server cannot serve `v1alpha1` (the non-storage
 version); `v1alpha2` works. To exercise conversion locally, place a
-certificate and key at `$TMPDIR/k8s-webhook-server/serving-certs/{tls.crt,tls.key}`
+certificate and key at `${TMPDIR:-/tmp}/k8s-webhook-server/serving-certs/{tls.crt,tls.key}`
 and run `ENABLE_WEBHOOKS=true make run`. The full contract is in
 [architecture.md](architecture.md#enable_webhooks).
 

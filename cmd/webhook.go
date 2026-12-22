@@ -56,6 +56,9 @@ func webhookServerOptions() webhook.Options {
 type webhookEnablement struct {
 	Reason  string
 	Enabled bool
+	// Warn is set when the webhooks are off only because no serving
+	// certificate is mounted, not because ENABLE_WEBHOOKS asks for it.
+	Warn bool
 }
 
 // resolveWebhookEnablement decides whether the manager serves the conversion
@@ -68,14 +71,14 @@ type webhookEnablement struct {
 //     manager on "open .../tls.crt: no such file or directory".
 //   - "false" (any ParseBool false form): do not serve them.
 //   - unset or empty: serve them only when both the certificate and key exist.
-//     When neither exists the manager runs without them (Enabled=false with a
-//     Reason the caller logs as a warning). Operator charts older than v1.0.51
-//     set no ENABLE_WEBHOOKS and mount no certificate, and they track the moving
-//     stable-latest image, so defaulting ON crash-looped every one of them on
-//     each new image (meshery/meshery#22555). Running without the webhooks is
-//     safe while the CRDs those charts install use conversion strategy None.
-//     A certificate without its key (or the reverse) is a broken mount, not an
-//     absent one, and returns an error.
+//     When neither exists the manager runs without them (Enabled=false and
+//     Warn=true, with a Reason the caller logs as a warning). Operator charts
+//     older than v1.0.51 set no ENABLE_WEBHOOKS and mount no certificate, and
+//     they track the moving stable-latest image, so defaulting ON crash-looped
+//     every one of them on each new image (meshery/meshery#22555). Running
+//     without the webhooks is safe while the CRDs those charts install use
+//     conversion strategy None. A certificate without its key (or the reverse)
+//     is a broken mount, not an absent one, and returns an error.
 //   - anything else: an error, rather than guessing the operator's intent.
 func resolveWebhookEnablement(enableWebhooks string, opts webhook.Options) (webhookEnablement, error) {
 	value := strings.TrimSpace(enableWebhooks)
@@ -114,6 +117,7 @@ func resolveWebhookEnablement(enableWebhooks string, opts webhook.Options) (webh
 	case 2:
 		return webhookEnablement{
 			Enabled: false,
+			Warn:    true,
 			Reason: enableWebhooksEnv + " is unset and no serving certificate is mounted at " + opts.CertDir +
 				"; this is safe only while the CRDs use conversion strategy None. Set " + enableWebhooksEnv +
 				"=true and mount a serving certificate to serve conversion webhooks",
