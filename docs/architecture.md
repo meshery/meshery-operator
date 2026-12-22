@@ -103,8 +103,8 @@ NATS and MeshSync read the NATS token through environment variables, which
 Kubernetes resolves only when a container starts. Both controllers therefore
 write a hash of the credentials into the `meshery.io/nats-auth-hash` annotation
 of the pod template: the token, plus the route password for a clustered Broker's
-NATS pods. When the token changes or its Secret is recreated, the hash changes
-and the pods restart with the new credentials; otherwise nothing restarts. The
+NATS pods. When a credential changes, the hash changes and the pods restart
+with the new credentials; otherwise nothing restarts. The
 Broker controller watches `meshery-nats-auth` and `meshery-nats-route-auth` by
 name, because a Secret that another controller owns raises no `Owns` event.
 That watch ignores deletes: deleting a Secret that another controller owns does
