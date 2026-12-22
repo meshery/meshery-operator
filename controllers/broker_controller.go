@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -353,9 +354,23 @@ func (r *BrokerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.brokersForAuthSecret),
-			builder.WithPredicates(predicate.NewPredicateFuncs(isBrokerAuthSecret)),
+			builder.WithPredicates(authSecretPredicates()...),
 		).
 		Complete(r)
+}
+
+// authSecretPredicates let the watch by name react when a NATS credential
+// Secret is created or updated, but not when it is deleted. A Secret that the
+// Broker controls still comes back through Owns. Deleting a Secret that another
+// controller owns does not start a reconcile: one that ran while the Secret is
+// missing would replace it with a random token and restart NATS with that
+// token. When the owner recreates it, the create event restarts NATS if the
+// token changed.
+func authSecretPredicates() []predicate.Predicate {
+	return []predicate.Predicate{
+		predicate.NewPredicateFuncs(isBrokerAuthSecret),
+		predicate.Funcs{DeleteFunc: func(event.DeleteEvent) bool { return false }},
+	}
 }
 
 // isBrokerAuthSecret reports whether obj is one of the Secrets that hold the

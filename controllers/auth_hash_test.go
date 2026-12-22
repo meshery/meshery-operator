@@ -31,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
 // NATS and MeshSync read the token from environment variables, which Kubernetes
@@ -215,6 +217,38 @@ func TestBrokersForAuthSecret(t *testing.T) {
 	}
 	if reqs := r.brokersForAuthSecret(context.Background(), nil); len(reqs) != 0 {
 		t.Errorf("a nil object enqueued %+v, want none", reqs)
+	}
+}
+
+func TestAuthSecretWatchSkipsDeletes(t *testing.T) {
+	passes := func(check func(predicate.Predicate) bool) bool {
+		for _, p := range authSecretPredicates() {
+			if !check(p) {
+				return false
+			}
+		}
+		return true
+	}
+
+	for _, name := range []string{brokerpackage.AuthSecretName, brokerpackage.RouteAuthSecretName} {
+		secret := tokenSecret(name, "t")
+		if !passes(func(p predicate.Predicate) bool { return p.Create(event.CreateEvent{Object: secret}) }) {
+			t.Errorf("creating %s did not enqueue the Broker", name)
+		}
+		if !passes(func(p predicate.Predicate) bool {
+			return p.Update(event.UpdateEvent{ObjectOld: secret, ObjectNew: tokenSecret(name, "u")})
+		}) {
+			t.Errorf("updating %s did not enqueue the Broker", name)
+		}
+		// While a Secret that another controller owns is missing, a reconcile
+		// would replace it with a random token.
+		if passes(func(p predicate.Predicate) bool { return p.Delete(event.DeleteEvent{Object: secret}) }) {
+			t.Errorf("deleting %s enqueued the Broker", name)
+		}
+	}
+	other := tokenSecret(testOtherSecretName, "t")
+	if passes(func(p predicate.Predicate) bool { return p.Create(event.CreateEvent{Object: other}) }) {
+		t.Errorf("creating another Secret enqueued the Broker")
 	}
 }
 

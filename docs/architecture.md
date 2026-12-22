@@ -107,6 +107,8 @@ NATS pods. When the token changes or its Secret is recreated, the hash changes
 and the pods restart with the new credentials; otherwise nothing restarts. The
 Broker controller watches `meshery-nats-auth` and `meshery-nats-route-auth` by
 name, because a Secret that another controller owns raises no `Owns` event.
+That watch ignores deletes: deleting a Secret that another controller owns does
+not by itself make the Broker controller replace it with a random token.
 
 ### Known structural debt (tracked in the modernization plan)
 
