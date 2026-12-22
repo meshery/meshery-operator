@@ -576,5 +576,6 @@ func (r *MeshSyncReconciler) apply(ctx context.Context, obj client.Object) error
 		return err
 	}
 	obj.GetObjectKind().SetGroupVersionKind(gvk)
+	//nolint:staticcheck // SA1019: moving to Client.Apply is a follow-up.
 	return r.Patch(ctx, obj, client.Apply, client.FieldOwner(meshsyncFieldManager), client.ForceOwnership)
 }
