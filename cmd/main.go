@@ -148,6 +148,7 @@ func main() {
 	}
 
 	bReconciler := &controllers.BrokerReconciler{
+		//nolint:staticcheck // SA1019: moving to the events API is a follow-up.
 		Recorder:   mgr.GetEventRecorderFor("meshery-operator-broker"),
 		KubeConfig: mgr.GetConfig(),
 		Client:     mgr.GetClient(),
@@ -170,11 +171,11 @@ func main() {
 	// ENABLE_WEBHOOKS so `make run` (no serving certs) can opt out; in-cluster it
 	// is required because the CRDs declare conversion strategy Webhook.
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err = ctrl.NewWebhookManagedBy(mgr).For(&mesheryv1alpha2.Broker{}).Complete(); err != nil {
+		if err = ctrl.NewWebhookManagedBy(mgr, &mesheryv1alpha2.Broker{}).Complete(); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "Broker")
 			os.Exit(1)
 		}
-		if err = ctrl.NewWebhookManagedBy(mgr).For(&mesheryv1alpha2.MeshSync{}).Complete(); err != nil {
+		if err = ctrl.NewWebhookManagedBy(mgr, &mesheryv1alpha2.MeshSync{}).Complete(); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "MeshSync")
 			os.Exit(1)
 		}
