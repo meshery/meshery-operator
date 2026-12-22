@@ -493,7 +493,9 @@ func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource 
 	if err := r.Create(ctx, secret); err != nil {
 		if kubeerror.IsAlreadyExists(err) {
 			// Created at the same moment elsewhere: repair it like any existing
-			// Secret, then use the token stored there.
+			// Secret, then use the token stored there. This Get reads the same
+			// cache that has just missed the Secret, so it can miss it again;
+			// that reconcile then fails, and its retry finds the Secret.
 			if getErr := r.Get(ctx, key, existing); getErr != nil {
 				return nil, ErrGetBroker(getErr)
 			}
