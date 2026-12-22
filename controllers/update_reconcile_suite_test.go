@@ -3,14 +3,18 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
 	mesheryv1alpha1 "github.com/meshery/meshery-operator/api/v1alpha1"
+	brokerpackage "github.com/meshery/meshery-operator/pkg/broker"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,6 +44,77 @@ var _ = Describe("Controller update reconciliation", func() {
 			Expect(err.Error()).To(ContainSubstring("already exists"))
 		}
 	}
+
+	DescribeTable("refreshes a namespace-only MeshSync when the NATS Service port changes",
+		func(brokerNamespacePrefix, meshsyncNamespacePrefix string) {
+			brokerNamespace := fmt.Sprintf("%s-%d", brokerNamespacePrefix, GinkgoRandomSeed())
+			meshsyncNamespace := fmt.Sprintf("%s-%d", meshsyncNamespacePrefix, GinkgoRandomSeed())
+			createNamespace(brokerNamespace)
+			if meshsyncNamespace != brokerNamespace {
+				createNamespace(meshsyncNamespace)
+			}
+
+			const initialPort = 4222
+			const updatedPort = 14222
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: natsObjectName, Namespace: brokerNamespace},
+				Spec: corev1.ServiceSpec{
+					Ports: []corev1.ServicePort{{Name: testNatsClientPort, Port: initialPort}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, service)).To(Succeed())
+
+			// No Broker CR exists. MeshSync gets its endpoint directly from the Service.
+			key := types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNamespace}
+			meshsync := &mesheryv1alpha1.MeshSync{
+				ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+				Spec: mesheryv1alpha1.MeshSyncSpec{
+					Size: 1,
+					Broker: mesheryv1alpha1.MeshsyncBroker{
+						Native: mesheryv1alpha1.NativeMeshsyncBroker{Namespace: brokerNamespace},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
+
+			By("simulating a ready MeshSync Deployment in envtest")
+			Eventually(func() error {
+				deployment := &appsv1.Deployment{}
+				if err := k8sClient.Get(ctx, key, deployment); err != nil {
+					return err
+				}
+				deployment.Status.ObservedGeneration = deployment.Generation
+				deployment.Status.Replicas = 1
+				deployment.Status.ReadyReplicas = 1
+				return k8sClient.Status().Update(ctx, deployment)
+			}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+			expectEndpoint := func(port int) {
+				wantURL := natsURL(net.JoinHostPort(service.Spec.ClusterIP, strconv.Itoa(port)))
+				Eventually(func(g Gomega) {
+					deployment := &appsv1.Deployment{}
+					g.Expect(k8sClient.Get(ctx, key, deployment)).To(Succeed())
+					g.Expect(deployment.Spec.Template.Spec.Containers).ToNot(BeEmpty())
+					g.Expect(deployment.Spec.Template.Spec.Containers[0].Env).To(ContainElement(
+						corev1.EnvVar{Name: testBrokerURLEnv, Value: wantURL},
+					))
+
+					current := &mesheryv1alpha1.MeshSync{}
+					g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+					g.Expect(current.Status.PublishingTo).To(Equal(wantURL))
+					g.Expect(meta.IsStatusConditionTrue(current.Status.Conditions, meshsyncReadyCondition)).To(BeTrue())
+				}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+			}
+			expectEndpoint(initialPort)
+
+			By("changing only the NATS Service client port")
+			service.Spec.Ports[0].Port = updatedPort
+			Expect(k8sClient.Update(ctx, service)).To(Succeed())
+			expectEndpoint(updatedPort)
+		},
+		Entry("in the same namespace", "broker-service-local", "broker-service-local"),
+		Entry("across namespaces", "broker-service-remote", "meshsync-service-remote"),
+	)
 
 	It("updates an existing broker statefulset when the broker spec changes", func() {
 		namespace := fmt.Sprintf("broker-update-%d", GinkgoRandomSeed())
@@ -311,6 +386,312 @@ var _ = Describe("Controller update reconciliation", func() {
 			Expect(k8sClient.Create(ctx, newMeshSync(version, "meshsync-valid-bare-"+version, "broker.example.com.:04222"), client.DryRunAll)).To(Succeed())
 		}
 	})
+
+	It("re-reconciles MeshSync and recreates the mirrored auth Secret when deleted out-of-band", func() {
+		secretToken := "envtest-secret-token"
+		brokerNs := fmt.Sprintf("broker-auth-ns-%d", GinkgoRandomSeed())
+		meshsyncNs := fmt.Sprintf("meshsync-auth-ns-%d", GinkgoRandomSeed())
+		createNamespace(brokerNs)
+		createNamespace(meshsyncNs)
+
+		brokerAuthSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      brokerpackage.AuthSecretName,
+				Namespace: brokerNs,
+			},
+			Data: map[string][]byte{authTokenKey: []byte(secretToken)},
+		}
+		Expect(k8sClient.Create(ctx, brokerAuthSecret)).To(Succeed())
+
+		brokerSvc := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      natsObjectName,
+				Namespace: brokerNs,
+			},
+			Spec: corev1.ServiceSpec{
+				Ports: []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, brokerSvc)).To(Succeed())
+
+		broker := &mesheryv1alpha1.Broker{
+			TypeMeta:   metav1.TypeMeta{APIVersion: testAPIVersion, Kind: testBrokerKind},
+			ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: brokerNs},
+			Spec:       mesheryv1alpha1.BrokerSpec{Size: 1},
+		}
+		Expect(k8sClient.Create(ctx, broker)).To(Succeed())
+
+		meshsync := &mesheryv1alpha1.MeshSync{
+			TypeMeta: metav1.TypeMeta{APIVersion: testAPIVersion, Kind: testMeshSyncKind},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testMeshSyncName,
+				Namespace: meshsyncNs,
+			},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Native: mesheryv1alpha1.NativeMeshsyncBroker{
+						Name:      testBrokerName,
+						Namespace: brokerNs,
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
+
+		mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: meshsyncNs}
+		By("waiting for MeshSync controller to mirror the auth Secret into MeshSync's namespace")
+		Eventually(func(g Gomega) {
+			mirror := &corev1.Secret{}
+			g.Expect(k8sClient.Get(ctx, mirrorKey, mirror)).To(Succeed())
+			g.Expect(string(mirror.Data[authTokenKey])).To(Equal(secretToken))
+			ownerRef := metav1.GetControllerOf(mirror)
+			g.Expect(ownerRef).ToNot(BeNil())
+			g.Expect(ownerRef.Name).To(Equal(testMeshSyncName))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("driving MeshSync Deployment rollout status because envtest has no kubelet")
+		deployKey := types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}
+		Eventually(func() error {
+			deploy := &appsv1.Deployment{}
+			if err := k8sClient.Get(ctx, deployKey, deploy); err != nil {
+				return err
+			}
+			deploy.Status.ObservedGeneration = deploy.Generation
+			deploy.Status.Replicas = 1
+			deploy.Status.ReadyReplicas = 1
+			deploy.Status.UpdatedReplicas = 1
+			return k8sClient.Status().Update(ctx, deploy)
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("waiting for MeshSync to become Ready")
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.MeshSync{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}, current)).To(Succeed())
+			ready := meta.FindStatusCondition(current.Status.Conditions, meshsyncReadyCondition)
+			g.Expect(ready).ToNot(BeNil())
+			g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("deleting the mirrored Secret out-of-band")
+		mirror := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, mirrorKey, mirror)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, mirror)).To(Succeed())
+
+		By("verifying Owns(&corev1.Secret{}) re-enqueues MeshSync and recreates the mirrored Secret")
+		Eventually(func(g Gomega) {
+			recreated := &corev1.Secret{}
+			g.Expect(k8sClient.Get(ctx, mirrorKey, recreated)).To(Succeed())
+			g.Expect(string(recreated.Data[authTokenKey])).To(Equal(secretToken))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+	})
+
+	It("re-reconciles cross-namespace MeshSync and updates the mirrored auth Secret when the source Secret rotates", func() {
+		initialToken := "initial-secret-token"
+		rotatedToken := "rotated-secret-token"
+		brokerNs := fmt.Sprintf("broker-rot-ns-%d", GinkgoRandomSeed())
+		meshsyncNs := fmt.Sprintf("meshsync-rot-ns-%d", GinkgoRandomSeed())
+		createNamespace(brokerNs)
+		createNamespace(meshsyncNs)
+
+		brokerAuthSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      brokerpackage.AuthSecretName,
+				Namespace: brokerNs,
+			},
+			Data: map[string][]byte{authTokenKey: []byte(initialToken)},
+		}
+		Expect(k8sClient.Create(ctx, brokerAuthSecret)).To(Succeed())
+
+		brokerSvc := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      natsObjectName,
+				Namespace: brokerNs,
+			},
+			Spec: corev1.ServiceSpec{
+				Ports: []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, brokerSvc)).To(Succeed())
+
+		broker := &mesheryv1alpha1.Broker{
+			TypeMeta:   metav1.TypeMeta{APIVersion: testAPIVersion, Kind: testBrokerKind},
+			ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: brokerNs},
+			Spec:       mesheryv1alpha1.BrokerSpec{Size: 1},
+		}
+		Expect(k8sClient.Create(ctx, broker)).To(Succeed())
+
+		meshsync := &mesheryv1alpha1.MeshSync{
+			TypeMeta: metav1.TypeMeta{APIVersion: testAPIVersion, Kind: testMeshSyncKind},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testMeshSyncName,
+				Namespace: meshsyncNs,
+			},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Native: mesheryv1alpha1.NativeMeshsyncBroker{
+						Name:      testBrokerName,
+						Namespace: brokerNs,
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
+
+		mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: meshsyncNs}
+		By("waiting for MeshSync controller to mirror the initial auth Secret into MeshSync's namespace")
+		Eventually(func(g Gomega) {
+			mirror := &corev1.Secret{}
+			g.Expect(k8sClient.Get(ctx, mirrorKey, mirror)).To(Succeed())
+			g.Expect(string(mirror.Data[authTokenKey])).To(Equal(initialToken))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("driving MeshSync Deployment rollout status because envtest has no kubelet")
+		deployKey := types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}
+		Eventually(func() error {
+			deploy := &appsv1.Deployment{}
+			if err := k8sClient.Get(ctx, deployKey, deploy); err != nil {
+				return err
+			}
+			deploy.Status.ObservedGeneration = deploy.Generation
+			deploy.Status.Replicas = 1
+			deploy.Status.ReadyReplicas = 1
+			deploy.Status.UpdatedReplicas = 1
+			return k8sClient.Status().Update(ctx, deploy)
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("waiting for MeshSync to become Ready")
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.MeshSync{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}, current)).To(Succeed())
+			ready := meta.FindStatusCondition(current.Status.Conditions, meshsyncReadyCondition)
+			g.Expect(ready).ToNot(BeNil())
+			g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("rotating the source auth Secret in the Broker namespace")
+		Eventually(func() error {
+			src := &corev1.Secret{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: brokerNs}, src); err != nil {
+				return err
+			}
+			src.Data[authTokenKey] = []byte(rotatedToken)
+			return k8sClient.Update(ctx, src)
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("verifying the source auth Secret watch re-enqueues MeshSync and updates the mirrored Secret")
+		Eventually(func(g Gomega) {
+			mirror := &corev1.Secret{}
+			g.Expect(k8sClient.Get(ctx, mirrorKey, mirror)).To(Succeed())
+			g.Expect(string(mirror.Data[authTokenKey])).To(Equal(rotatedToken))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+	})
+
+	It("reports ReconciliationFailed when the broker auth Secret has no token and recovers when repaired", func() {
+		brokerNs := fmt.Sprintf("br-token-guard-%d", GinkgoRandomSeed())
+		meshsyncNs := fmt.Sprintf("ms-token-guard-%d", GinkgoRandomSeed())
+		createNamespace(brokerNs)
+		createNamespace(meshsyncNs)
+
+		repairedToken := "repaired-secret-token"
+
+		brokerAuthSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      brokerpackage.AuthSecretName,
+				Namespace: brokerNs,
+			},
+			Data: map[string][]byte{},
+		}
+		Expect(k8sClient.Create(ctx, brokerAuthSecret)).To(Succeed())
+
+		brokerSvc := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      natsObjectName,
+				Namespace: brokerNs,
+			},
+			Spec: corev1.ServiceSpec{
+				Ports: []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, brokerSvc)).To(Succeed())
+
+		meshsync := &mesheryv1alpha1.MeshSync{
+			TypeMeta: metav1.TypeMeta{APIVersion: testAPIVersion, Kind: testMeshSyncKind},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testMeshSyncName,
+				Namespace: meshsyncNs,
+			},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Native: mesheryv1alpha1.NativeMeshsyncBroker{
+						Namespace: brokerNs,
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
+
+		mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: meshsyncNs}
+		By("asserting no mirrored secret is created while the broker token is missing")
+		Consistently(func() bool {
+			mirror := &corev1.Secret{}
+			return apierrors.IsNotFound(k8sClient.Get(ctx, mirrorKey, mirror))
+		}, time.Second, 100*time.Millisecond).Should(BeTrue())
+
+		wantReason := "ReconciliationFailed"
+		By("verifying MeshSync reports ReconciliationFailed with structured error")
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.MeshSync{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}, current)).To(Succeed())
+			ready := meta.FindStatusCondition(current.Status.Conditions, meshsyncReadyCondition)
+			g.Expect(ready).ToNot(BeNil())
+			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(ready.Reason).To(Equal(wantReason))
+			g.Expect(ready.Message).To(ContainSubstring("does not contain a valid token"))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("repairing the source auth Secret with a valid token")
+		Eventually(func() error {
+			src := &corev1.Secret{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: brokerNs}, src); err != nil {
+				return err
+			}
+			src.Data = map[string][]byte{authTokenKey: []byte(repairedToken)}
+			return k8sClient.Update(ctx, src)
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("verifying the source auth Secret watch re-enqueues MeshSync and creates the mirrored Secret")
+		Eventually(func(g Gomega) {
+			mirror := &corev1.Secret{}
+			g.Expect(k8sClient.Get(ctx, mirrorKey, mirror)).To(Succeed())
+			g.Expect(string(mirror.Data[authTokenKey])).To(Equal(repairedToken))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("simulating MeshSync rollout status in envtest")
+		deployKey := types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}
+		Eventually(func() error {
+			deploy := &appsv1.Deployment{}
+			if err := k8sClient.Get(ctx, deployKey, deploy); err != nil {
+				return err
+			}
+			deploy.Status.ObservedGeneration = deploy.Generation
+			deploy.Status.Replicas = 1
+			deploy.Status.ReadyReplicas = 1
+			deploy.Status.UpdatedReplicas = 1
+			return k8sClient.Status().Update(ctx, deploy)
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("waiting for MeshSync to self-heal and become Ready")
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.MeshSync{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}, current)).To(Succeed())
+			ready := meta.FindStatusCondition(current.Status.Conditions, meshsyncReadyCondition)
+			g.Expect(ready).ToNot(BeNil())
+			g.Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+	})
 })
 
 var _ = Describe("Broker upgrade cleanup", func() {
@@ -407,4 +788,60 @@ var _ = Describe("Broker upgrade cleanup", func() {
 		Expect(brokerEnvMatches(*want, stored.Spec.Template.Spec.Containers)).To(BeFalse())
 	})
 
+	//nolint:gosec // G101: fixture URLs test userinfo sanitization, not credentials
+	It("sanitizes userinfo credentials in status.publishingTo while keeping authenticated BROKER_URL on deployment", func() {
+		ctx := context.Background()
+		namespace := fmt.Sprintf("meshsync-sanitize-%d", GinkgoRandomSeed())
+		name := "meshsync-custom-userinfo"
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+
+		const (
+			rawURLWithUserinfo   = "nats://user:pass@external-nats.corp.example.com:4222"
+			expectedSanitizedURL = "nats://external-nats.corp.example.com:4222"
+		)
+
+		meshsync := &mesheryv1alpha1.MeshSync{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: testAPIVersion,
+				Kind:       testMeshSyncKind,
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: namespace,
+			},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Custom: mesheryv1alpha1.CustomMeshsyncBroker{
+						URL: rawURLWithUserinfo,
+					},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
+
+		meshsyncKey := types.NamespacedName{Name: name, Namespace: namespace}
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.MeshSync{}
+			g.Expect(k8sClient.Get(ctx, meshsyncKey, current)).To(Succeed())
+			g.Expect(current.Status.PublishingTo).To(Equal(expectedSanitizedURL),
+				"status.publishingTo must be stripped of userinfo credentials")
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		deploymentKey := types.NamespacedName{Name: name, Namespace: namespace}
+		Eventually(func(g Gomega) {
+			deployment := &appsv1.Deployment{}
+			g.Expect(k8sClient.Get(ctx, deploymentKey, deployment)).To(Succeed())
+			g.Expect(deployment.Spec.Template.Spec.Containers).ToNot(BeEmpty())
+			var foundBrokerURL bool
+			for _, env := range deployment.Spec.Template.Spec.Containers[0].Env {
+				if env.Name == testBrokerURLEnv {
+					foundBrokerURL = true
+					g.Expect(env.Value).To(Equal(rawURLWithUserinfo),
+						"Deployment container BROKER_URL env must retain authenticated URL")
+				}
+			}
+			g.Expect(foundBrokerURL).To(BeTrue())
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+	})
 })

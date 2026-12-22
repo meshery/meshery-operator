@@ -390,6 +390,23 @@
       "suggestedRemediation": [
         "Set MESHSYNC_SERVICE_ACCOUNT to the ServiceAccount MeshSync should run under (meshery-meshsync for the meshery-operator chart and config/default), or unset it to use the operator's own ServiceAccount"
       ]
+    },
+    {
+      "code": "meshery-operator-1025",
+      "moniker": "ErrAuthSecretMissingTokenCode",
+      "component": {
+        "name": "meshery-operator",
+        "type": "component"
+      },
+      "numericCode": "1025",
+      "severity": "alert",
+      "shortDescription": "Broker authentication Secret does not contain a valid token",
+      "probableCause": [
+        "The broker authentication Secret was created without a token, or the token has not been generated yet"
+      ],
+      "suggestedRemediation": [
+        "Wait for the Broker controller to generate/repair the token, or recreate the meshery-nats-auth Secret with a valid token"
+      ]
     }
   ],
   "schemaVersion": 2

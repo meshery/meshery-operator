@@ -25,6 +25,7 @@ import (
 	brokerpackage "github.com/meshery/meshery-operator/pkg/broker"
 	"github.com/meshery/meshery-operator/pkg/metrics"
 	"github.com/meshery/meshery-operator/pkg/utils"
+	meshkiterrors "github.com/meshery/meshkit/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
@@ -93,9 +94,13 @@ func (r *BrokerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 		return r.handleDeletion(ctx, log, baseResource)
 	}
 
-	// finalizer exists
-	if res, err := r.ensureFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
-		return res, err
+	// Kubernetes garbage-collects our dependents through their owner references.
+	// Retire the legacy finalizer on live objects before namespace teardown can
+	// remove the operator. Preserve finalizers installed by other controllers.
+	if controllerutil.ContainsFinalizer(baseResource, brokerFinalizer) {
+		if res, err := r.removeFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
+			return res, err
+		}
 	}
 
 	// main reconciliation
@@ -143,28 +148,7 @@ func (r *BrokerReconciler) removeFinalizer(ctx context.Context, log logr.Logger,
 		log.Error(err, "Failed to remove finalizer")
 		return ctrl.Result{}, err
 	}
-	log.Info("Broker finalizers executed successfully, resource will be deleted")
-	return ctrl.Result{RequeueAfter: 0}, nil
-}
-
-// ensureFinalizer adds the finalizer if it doesn't exist
-func (r *BrokerReconciler) ensureFinalizer(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) (ctrl.Result, error) {
-	if controllerutil.ContainsFinalizer(baseResource, brokerFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	log.Info("Adding finalizer to broker")
-	controllerutil.AddFinalizer(baseResource, brokerFinalizer)
-	if err := r.Update(ctx, baseResource); err != nil {
-		if kubeerror.IsConflict(err) {
-			log.Error(err, "Conflict while adding finalizer, requeuing to retry")
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		log.Error(err, "Failed to add finalizer")
-		return ctrl.Result{}, err
-	}
-
-	log.Info("Finalizer added successfully, requeuing for next reconcile")
+	log.Info("Broker legacy finalizer removed")
 	return ctrl.Result{RequeueAfter: 0}, nil
 }
 
@@ -175,15 +159,16 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 		log.Error(err, "Failed to update broker status to Processing")
 	}
 
-	// Deploy broker resources
-	if result, err := r.deployBrokerResources(ctx, log, baseResource); err != nil {
-		return result, err
+	rolloutComplete, err := r.reconcileBroker(ctx, baseResource)
+	if err != nil {
+		log.Error(err, "Broker reconciliation failed")
+		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "ReconciliationFailed", err.Error())
+		return ctrl.Result{}, err
 	}
 
 	// Check broker health
-	if err := r.checkBrokerHealth(ctx, baseResource); err != nil {
-		log.Info("Health check failed, will retry in 5 seconds", "error", err)
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
+	if retryAfter, healthErr := r.checkBrokerHealthStatus(ctx, baseResource); healthErr != nil {
+		return healthCheckResult(log, retryAfter, healthErr)
 	}
 
 	// Get broker endpoint
@@ -191,15 +176,22 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 		return ctrl.Result{}, err
 	}
 
-	// Update status to Ready
-	if err := r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionTrue, "ReconciliationSuccessful", "Broker reconciled successfully"); err != nil {
-		log.Error(err, "Failed to update broker status to Ready")
+	status, reason, message := v1.ConditionTrue, "ReconciliationSuccessful", "Broker reconciled successfully"
+	if !rolloutComplete {
+		status, reason, message = v1.ConditionFalse, "RolloutInProgress", "Waiting for the NATS StatefulSet rollout to complete"
+	}
+	if err := r.updateStatusCondition(ctx, baseResource, "Ready", status, reason, message); err != nil {
+		log.Error(err, "Failed to update broker Ready condition")
 	}
 
 	// Publish first: MeshSync must see the new endpoint before cleanup waits
 	// for consumer rollouts. Do not prune on a failed/conflicting status patch.
 	if result, err := r.patchBrokerStatus(ctx, log, baseResource); err != nil || result.RequeueAfter > 0 {
 		return result, err
+	}
+	if !rolloutComplete {
+		// The owned StatefulSet's status updates will trigger reconciliation.
+		return ctrl.Result{}, nil
 	}
 	return r.reconcileBrokerCleanup(ctx, baseResource)
 }
@@ -223,28 +215,70 @@ func (r *BrokerReconciler) reconcileBrokerCleanup(ctx context.Context, baseResou
 	return ctrl.Result{}, nil
 }
 
-// deployBrokerResources deploys the broker controller and resources
-func (r *BrokerReconciler) deployBrokerResources(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) (ctrl.Result, error) {
-	if err := r.reconcileBroker(ctx, baseResource); err != nil {
-		log.Error(err, "Broker reconciliation failed")
-		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "ReconciliationFailed", err.Error())
-		return ctrl.Result{}, err
+const (
+	healthCheckRetryInterval = 5 * time.Second
+	healthCheckFailedReason  = "HealthCheckFailed"
+)
+
+// checkWorkloadHealth evaluates a workload health check, records Ready=False on
+// failure, and requests a timed requeue when the workload is still starting up
+// rather than failing an API lookup.
+func checkWorkloadHealth(
+	check func() error,
+	recordCondition func(message string),
+	notReadyCode string,
+	wrapConditionMessage bool,
+) (time.Duration, error) {
+	rawErr := check()
+	if rawErr == nil {
+		return 0, nil
 	}
-	return ctrl.Result{}, nil
+	wrapped := ErrCheckHealth(rawErr)
+	if wrapConditionMessage {
+		recordCondition(wrapped.Error())
+	} else {
+		recordCondition(rawErr.Error())
+	}
+	if meshkiterrors.GetCode(rawErr) == notReadyCode {
+		return healthCheckRetryInterval, wrapped
+	}
+	return 0, wrapped
 }
 
-// checkBrokerHealth checks if the broker controller is healthy
-func (r *BrokerReconciler) checkBrokerHealth(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
-	if err := brokerpackage.CheckHealth(ctx, baseResource, r.Client); err != nil {
-		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "HealthCheckFailed", err.Error())
-		return ErrCheckHealth(err)
+// healthCheckResult turns a workload health failure into a controller-runtime
+// return pair without ever returning both a non-zero Result and a non-nil err.
+func healthCheckResult(log logr.Logger, retryAfter time.Duration, err error) (ctrl.Result, error) {
+	if retryAfter > 0 {
+		log.Info("Health check failed, will retry in 5 seconds", "error", err)
+		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
-	return nil
+	log.Error(err, "Health check failed")
+	return ctrl.Result{}, err
+}
+
+func (r *BrokerReconciler) checkBrokerHealthStatus(ctx context.Context, baseResource *mesheryv1alpha1.Broker) (time.Duration, error) {
+	return checkWorkloadHealth(
+		func() error { return brokerpackage.CheckHealth(ctx, baseResource, r.Client) },
+		func(message string) {
+			_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, healthCheckFailedReason, message)
+		},
+		brokerpackage.ErrBrokerReplicasNotReadyCode,
+		false,
+	)
+}
+
+// apiServerHost returns the Kubernetes API server host when a rest.Config is
+// provided, or an empty string otherwise.
+func apiServerHost(cfg *rest.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Host
 }
 
 // getBrokerEndpoint retrieves the broker endpoint
 func (r *BrokerReconciler) getBrokerEndpoint(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) error {
-	if err := brokerpackage.GetEndpoint(ctx, baseResource, r.Client, r.KubeConfig.Host); err != nil {
+	if err := brokerpackage.GetEndpoint(ctx, baseResource, r.Client, apiServerHost(r.KubeConfig)); err != nil {
 		err = ErrGetEndpoint(err)
 		log.Error(err, "Unable to get the broker endpoint")
 		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "EndpointFailed", err.Error())
@@ -338,53 +372,57 @@ func (r *BrokerReconciler) Cleanup(ctx context.Context, baseResource *mesheryv1a
 // healthCheckNodePort, StatefulSet/Pod defaults) untouched, which eliminates the
 // read-modify-DeepEqual hot-loop the old sync helpers caused (WS-3 §4.3 #13,
 // §6.2.2). Applying the full ordered object set every reconcile also removes the
-// "return after first Create" partial-progress behaviour (#16).
-func (r *BrokerReconciler) reconcileBroker(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
+// "return after first Create" partial-progress behaviour (#16). The return
+// value reports whether the NATS StatefulSet has finished rolling out.
+func (r *BrokerReconciler) reconcileBroker(ctx context.Context, baseResource *mesheryv1alpha1.Broker) (bool, error) {
 	// The NATS StatefulSet reads its token from the meshery-nats-auth Secret, so
 	// that Secret must exist before the pod starts. Generate it once and keep the
 	// existing token on subsequent reconciles (SSA-applying a fresh random token
 	// every reconcile would rotate it and drop client connections).
 	if err := r.ensureAuthSecret(ctx, baseResource); err != nil {
-		return err
+		return false, err
 	}
+	rolloutComplete := false
 	for _, object := range brokerpackage.GetObjects(baseResource) {
 		object.SetNamespace(baseResource.Namespace)
 		if err := ctrl.SetControllerReference(baseResource, object, r.Scheme); err != nil {
-			return ErrReconcileBroker(err)
+			return false, ErrReconcileBroker(err)
 		}
 		if err := r.apply(ctx, object); err != nil {
-			return ErrReconcileBroker(err)
+			return false, ErrReconcileBroker(err)
 		}
+		if workload, ok := object.(*appsv1.StatefulSet); ok && workload.Spec.Replicas != nil {
+			// Apply returns the accepted spec and status. The informer cache
+			// may still report a complete rollout for the previous spec.
+			rolloutComplete = brokerpackage.StatefulSetRolloutComplete(workload, *workload.Spec.Replicas)
+		}
+	}
+	return rolloutComplete, nil
+}
+
+// ensureAuthSecret prepares the client token and, for clustered brokers, a
+// separate route password before applying the StatefulSet. The route Secret is
+// retained across scale-downs so scaling back up reuses it.
+func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
+	if err := r.ensureBrokerSecret(ctx, baseResource, brokerpackage.AuthSecretName); err != nil {
+		return err
+	}
+	if baseResource.Spec.Size > 1 {
+		return r.ensureBrokerSecret(ctx, baseResource, brokerpackage.RouteAuthSecretName)
 	}
 	return nil
 }
 
-// ensureAuthSecret creates the meshery-nats-auth Secret with a new token when it
-// is missing, and keeps an existing token so it stays stable. An existing Secret
-// whose token is empty is repaired in place: the NATS container reads the token
-// through a non-optional secretKeyRef, so a missing token keeps the pod in
-// CreateContainerConfigError and the Broker never becomes Ready.
-func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
-	key := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: baseResource.Namespace}
+// ensureBrokerSecret generates a credential once and repairs missing or empty
+// keys, and ensures pre-existing unowned Secrets are controlled by the Broker so
+// the Owns(&corev1.Secret{}) watch can self-heal them. The NATS container
+// references the key through a non-optional selector.
+func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, name string) error {
+	key := types.NamespacedName{Name: name, Namespace: baseResource.Namespace}
 	existing := &corev1.Secret{}
 	err := r.Get(ctx, key, existing)
 	if err == nil {
-		if len(existing.Data["token"]) > 0 {
-			return nil
-		}
-		var token string
-		token, err = brokerpackage.GenerateToken()
-		if err != nil {
-			return ErrCreateBroker(err)
-		}
-		if existing.Data == nil {
-			existing.Data = map[string][]byte{}
-		}
-		existing.Data["token"] = []byte(token)
-		if err = r.Update(ctx, existing); err != nil {
-			return ErrUpdateResource(err)
-		}
-		return nil
+		return r.reconcileExistingBrokerSecret(ctx, baseResource, existing)
 	}
 	if !kubeerror.IsNotFound(err) {
 		return ErrGetBroker(err)
@@ -395,6 +433,7 @@ func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *m
 		return ErrCreateBroker(err)
 	}
 	secret := brokerpackage.BuildAuthSecret(baseResource.Namespace, token)
+	secret.Name = name
 	if err := ctrl.SetControllerReference(baseResource, secret, r.Scheme); err != nil {
 		return ErrReconcileBroker(err)
 	}
@@ -403,6 +442,36 @@ func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *m
 			return nil
 		}
 		return ErrCreateBroker(err)
+	}
+	return nil
+}
+
+// reconcileExistingBrokerSecret repairs an empty or missing token key and
+// attaches the Broker as controller owner when the Secret has no existing
+// controller OwnerReference.
+func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, existing *corev1.Secret) error {
+	needsUpdate := false
+	if len(existing.Data["token"]) == 0 {
+		token, err := brokerpackage.GenerateToken()
+		if err != nil {
+			return ErrCreateBroker(err)
+		}
+		if existing.Data == nil {
+			existing.Data = map[string][]byte{}
+		}
+		existing.Data["token"] = []byte(token)
+		needsUpdate = true
+	}
+	if v1.GetControllerOf(existing) == nil {
+		if err := ctrl.SetControllerReference(baseResource, existing, r.Scheme); err != nil {
+			return ErrReconcileBroker(err)
+		}
+		needsUpdate = true
+	}
+	if needsUpdate {
+		if err := r.Update(ctx, existing); err != nil {
+			return ErrUpdateResource(err)
+		}
 	}
 	return nil
 }

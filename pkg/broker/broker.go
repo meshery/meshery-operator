@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -52,16 +53,20 @@ func desiredReplicas(m *mesheryv1alpha1.Broker) int32 {
 	return 1
 }
 
-// overlayBrokerSpec maps the reconcilable BrokerSpec fields onto the vendored
-// objects: Size -> StatefulSet replicas, Version -> NATS image tag, and
-// Service.* -> the client Service (the headless Service is left untouched).
+// overlayBrokerSpec maps BrokerSpec onto the vendored objects. The client
+// Service gets the requested networking, while multi-replica brokers get
+// routes between their StatefulSet pods through the headless Service.
 func overlayBrokerSpec(obj Object, m *mesheryv1alpha1.Broker) {
+	replicas := desiredReplicas(m)
 	switch o := obj.(type) {
+	case *corev1.ConfigMap:
+		if o.Name == natsConfigName && replicas > 1 {
+			o.Data[natsConfigFile] = withClusterConfig(o.Data[natsConfigFile])
+		}
 	case *v1.StatefulSet:
-		if o.Name != natsServiceName {
+		if o.Name != NATSServiceName {
 			return
 		}
-		replicas := desiredReplicas(m)
 		o.Spec.Replicas = &replicas
 		if m.Spec.Version != "" || m.Spec.Repository != "" {
 			// The chart's rendered default is already a pinned tag
@@ -83,14 +88,84 @@ func overlayBrokerSpec(obj Object, m *mesheryv1alpha1.Broker) {
 					o.Spec.Template.Spec.Containers[i].Image = image
 					o.Spec.Template.Spec.Containers[i].ImagePullPolicy = pullPolicy
 				}
+		for i := range o.Spec.Template.Spec.Containers {
+			container := &o.Spec.Template.Spec.Containers[i]
+			if container.Name != natsName {
+				continue
+			}
+			if m.Spec.Version != "" {
+				// The chart's default tag is pinned. For an explicit version,
+				// preserve the same pull-policy rules as MeshSync.
+				tag := utils.NormalizeImageTag(m.Spec.Version)
+				container.Image = natsImageRepo + ":" + tag
+				container.ImagePullPolicy = utils.PullPolicyFor(tag)
+			}
+			if replicas > 1 {
+				container.Env = append(container.Env, clusterRouteEnv(replicas)...)
+				container.Ports = append(container.Ports, corev1.ContainerPort{
+					Name:          natsClusterPortName,
+					ContainerPort: natsClusterPort,
+					Protocol:      corev1.ProtocolTCP,
+				})
 			}
 		}
 	case *corev1.Service:
-		// Only the client Service (natsServiceName); the headless Service is
-		// "<name>-headless" and must stay ClusterIP: None.
-		if o.Name == natsServiceName {
+		switch o.Name {
+		case NATSServiceName:
 			applyServiceSpec(o, m.Spec.Service)
+		case natsHeadlessServiceName:
+			if replicas > 1 {
+				o.Spec.Ports = append(o.Spec.Ports, corev1.ServicePort{
+					Name:       natsClusterPortName,
+					Port:       natsClusterPort,
+					Protocol:   corev1.ProtocolTCP,
+					TargetPort: intstr.FromString(natsClusterPortName),
+				})
+			}
 		}
+	}
+}
+
+func withClusterConfig(config string) string {
+	// The chart renders a JSON-style object with unquoted NATS variables.
+	// The route credentials and URLs are expanded by NATS from the pod's
+	// environment, so the ConfigMap never contains a password.
+	base := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(config), "}"))
+	return fmt.Sprintf(`%s,
+  "cluster": {
+    "name": %q,
+    "port": %d,
+    "no_advertise": true,
+    "authorization": {
+      "user": %q,
+      "password": $%s
+    },
+    "routes": $%s
+  }
+}
+`, base, NATSServiceName, natsClusterPort, natsRouteUser, natsRouteAuthEnv, natsRouteURLsEnv)
+}
+
+func clusterRouteEnv(replicas int32) []corev1.EnvVar {
+	routes := make([]string, replicas)
+	for ordinal := range routes {
+		routes[ordinal] = fmt.Sprintf(`"nats://%s:$(%s)@%s-%d.%s:%d"`,
+			natsRouteUser, natsRouteAuthEnv, NATSServiceName, ordinal, natsHeadlessServiceName, natsClusterPort)
+	}
+
+	// Kubernetes expands references to earlier environment variables in Value.
+	// NATS then parses the resulting list as its cluster route URLs.
+	return []corev1.EnvVar{
+		{
+			Name: natsRouteAuthEnv,
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: RouteAuthSecretName},
+					Key:                  "token",
+				},
+			},
+		},
+		{Name: natsRouteURLsEnv, Value: "[" + strings.Join(routes, ",") + "]"},
 	}
 }
 
@@ -152,11 +227,11 @@ func BuildAuthSecret(namespace, token string) *corev1.Secret {
 }
 
 // CheckHealth reports whether the NATS StatefulSet has reached its desired ready
-// replica count. StatefulSets do not populate status.conditions reliably, so
-// ReadyReplicas is the authoritative signal.
+// replica count. It measures availability, which can include replicas from a
+// previous revision during a rollout.
 func CheckHealth(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client) error {
 	obj := &v1.StatefulSet{}
-	if err := c.Get(ctx, types.NamespacedName{Name: natsServiceName, Namespace: m.Namespace}, obj); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Name: NATSServiceName, Namespace: m.Namespace}, obj); err != nil {
 		return ErrGettingBrokerResource(err)
 	}
 
@@ -167,13 +242,22 @@ func CheckHealth(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client
 	return nil
 }
 
+// StatefulSetRolloutComplete reports whether every desired replica is ready on
+// the current StatefulSet revision after Kubernetes has observed its spec.
+func StatefulSetRolloutComplete(workload *v1.StatefulSet, replicas int32) bool {
+	status := workload.Status
+	return workload.DeletionTimestamp == nil && status.ObservedGeneration >= workload.Generation &&
+		status.CurrentRevision != "" && status.CurrentRevision == status.UpdateRevision &&
+		status.Replicas == replicas && status.UpdatedReplicas == replicas && status.ReadyReplicas == replicas
+}
+
 // GetEndpoint derives the broker endpoints from the client Service and writes
 // them to the Broker status. Derivation is pure and non-blocking: it reads only
 // the Service spec/status (no TCP dials). Addresses are stored as host:port; the
 // nats:// scheme (and any token) is applied where the endpoint is consumed.
 func GetEndpoint(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client, apiServerURL string) error {
 	serviceObj := &corev1.Service{}
-	if err := c.Get(ctx, types.NamespacedName{Name: natsServiceName, Namespace: m.Namespace}, serviceObj); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Name: NATSServiceName, Namespace: m.Namespace}, serviceObj); err != nil {
 		return ErrGettingBrokerResource(err)
 	}
 

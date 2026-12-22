@@ -1,14 +1,18 @@
-// Package hack holds tests for the release-time scripts in this directory.
-// They are exercised through `go test ./...` (and therefore `make test` and CI)
-// rather than a separate shell harness, so the release plumbing is covered by
-// the same gate as the operator's Go code.
+// Package hack holds tests for the release-time scripts in this directory and
+// for the Makefile's tool targets. They are exercised through `go test ./...`
+// (and therefore `make test` and CI) rather than a separate shell harness, so
+// the build and release plumbing is covered by the same gate as the operator's
+// Go code.
 package hack
 
 import (
+	"bytes"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -802,5 +806,914 @@ func run(t *testing.T, dir, name string, args ...string) {
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+}
+
+// The tests pass their own KIND_VERSION so a pin bump in the Makefile never
+// touches them. The version lines are `kind version` output copied from real
+// kind release binaries, so the recipe's version grep meets the format it meets
+// in use.
+const (
+	kindPin       = "v0.32.0"
+	kindPinLine   = "kind v0.32.0 go1.26.3 linux/amd64"
+	kindOlderLine = "kind v0.20.0 go1.20.4 linux/amd64"
+)
+
+// kindDownloadPrefix is where make kind fetches the release for kindPin; the
+// OS/ARCH suffix is the host's and is left to the recipe.
+const kindDownloadPrefix = "https://kind.sigs.k8s.io/dl/" + kindPin + "/kind-"
+
+// makeKindRun is one `make kind` and what it did.
+type makeKindRun struct {
+	stdout, stderr string
+	err            error
+	curlCalls      []curlCall
+}
+
+// curlCall is one call of the curl stand-in: the path it was told to write
+// with -o, as given, the URL it fetched, and what was at that path when curl
+// was called: "file" (a regular file), "link", "other" or "none".
+type curlCall struct {
+	out, url, found string
+}
+
+// kindCheckout stands in for a checkout that make kind runs in: dir is make's
+// working directory, so a relative KIND resolves against it; localbin is its
+// LOCALBIN, not created yet; outside is an existing directory beside
+// LOCALBIN. Both have a space in their name, as a checkout under macOS
+// ~/Library/Application Support has in its path.
+type kindCheckout struct {
+	dir, localbin, outside string
+}
+
+func newKindCheckout(t *testing.T) kindCheckout {
+	t.Helper()
+	dir := t.TempDir()
+	c := kindCheckout{
+		dir:      dir,
+		localbin: filepath.Join(dir, "local bin"),
+		outside:  filepath.Join(dir, "own kind"),
+	}
+	if err := os.MkdirAll(c.outside, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", c.outside, err)
+	}
+	return c
+}
+
+// kindDownload is how the curl stand-in answers make kind's download.
+type kindDownload string
+
+const (
+	downloadCompletes kindDownload = ""
+	// downloadNotFound fails as curl -f does on a 404, writing nothing.
+	downloadNotFound kindDownload = "not-found"
+	// downloadCutOff fails partway, as a dropped connection or an interrupted
+	// transfer does: the first bytes of the kind reach the -o path before curl
+	// exits. Its message is curl's own from such a run of make kind.
+	downloadCutOff kindDownload = "cut-off"
+)
+
+// runMakeKind runs `make kind` against the real Makefile from c.dir, with
+// LOCALBIN set to c.localbin and KIND to kind on the command line, and a curl
+// stand-in first on PATH that records each call and answers as download says.
+// A completed download writes a kind reporting kindPinLine to the -o path
+// without the execute bit, so an executable result shows the recipe's own
+// chmod ran.
+func runMakeKind(t *testing.T, c kindCheckout, kind string, download kindDownload) makeKindRun {
+	t.Helper()
+
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolving repository root: %v", err)
+	}
+	stubs := t.TempDir()
+	curlLog := filepath.Join(stubs, "curl.log")
+	writeFile(t, filepath.Join(stubs, "curl"), `#!/bin/sh
+out= url=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	(-*o) out="$2"; shift 2 ;;
+	(-*) shift ;;
+	(*) url="$1"; shift ;;
+	esac
+done
+if [ -L "$out" ]; then found=link
+elif [ -f "$out" ]; then found=file
+elif [ -e "$out" ]; then found=other
+else found=none
+fi
+printf '%s\t%s\t%s\n' "$out" "$url" "$found" >> "$CURL_STUB_LOG"
+case "$CURL_STUB_DOWNLOAD" in
+(not-found)
+	echo "curl: (22) The requested URL returned error: 404" >&2
+	exit 22 ;;
+(cut-off)
+	printf '#!/bin/sh\necho "kind v0' > "$out"
+	echo "curl: (28) Operation timed out after 1762 milliseconds with 418359 out of 9964754 bytes received" >&2
+	exit 28 ;;
+esac
+printf '#!/bin/sh\necho "%s"\n' "$CURL_STUB_KIND_LINE" > "$out"
+`)
+	if err := os.Chmod(filepath.Join(stubs, "curl"), 0o755); err != nil {
+		t.Fatalf("chmod curl stand-in: %v", err)
+	}
+
+	cmd := exec.Command("make", "--no-print-directory", "-f", filepath.Join(root, "Makefile"), "kind",
+		"LOCALBIN="+c.localbin, "KIND="+kind, "KIND_VERSION="+kindPin)
+	cmd.Dir = c.dir
+	// A later PATH entry in Env wins over the inherited one.
+	cmd.Env = append(childMakeEnv(),
+		"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"CURL_STUB_LOG="+curlLog,
+		"CURL_STUB_DOWNLOAD="+string(download),
+		"CURL_STUB_KIND_LINE="+kindPinLine,
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	run := makeKindRun{err: cmd.Run(), stdout: stdout.String(), stderr: stderr.String()}
+
+	var exitErr *exec.ExitError
+	if run.err != nil && !errors.As(run.err, &exitErr) {
+		t.Fatalf("running make: %v", run.err)
+	}
+	if body, err := os.ReadFile(curlLog); err == nil {
+		for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+			fields := strings.SplitN(line, "\t", 3)
+			if len(fields) != 3 {
+				t.Fatalf("curl log line %q has %d fields, want 3", line, len(fields))
+			}
+			run.curlCalls = append(run.curlCalls, curlCall{out: fields[0], url: fields[1], found: fields[2]})
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("reading curl log: %v", err)
+	}
+	return run
+}
+
+// childMakeEnv is this process's environment without an enclosing make's
+// flags. Under `make test`, MAKEFLAGS carries that make's options to every
+// make below it: `make -i test` would have the child ignore the failures these
+// tests expect.
+func childMakeEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		switch strings.SplitN(kv, "=", 2)[0] {
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
+}
+
+// writeKind writes a kind stand-in at path that prints versionLine for any
+// arguments, with the given mode.
+func writeKind(t *testing.T, path, versionLine string, mode os.FileMode) {
+	t.Helper()
+	writeFile(t, path, "#!/bin/sh\necho \""+versionLine+"\"\n")
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
+// linkOwnKind writes an older kind at c.outside/kind, as a developer's own
+// kind installed elsewhere, and makes c.localbin/kind a symlink to it. It
+// returns the linked file's path.
+func linkOwnKind(t *testing.T, c kindCheckout) string {
+	t.Helper()
+	own := filepath.Join(c.outside, "kind")
+	writeKind(t, own, kindOlderLine, 0o755)
+	if err := os.MkdirAll(c.localbin, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", c.localbin, err)
+	}
+	if err := os.Symlink(own, filepath.Join(c.localbin, "kind")); err != nil {
+		t.Fatalf("symlink %s: %v", filepath.Join(c.localbin, "kind"), err)
+	}
+	return own
+}
+
+// resolvedDir is dir with every symlink in it resolved, as pwd -P gives it.
+func resolvedDir(t *testing.T, dir string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("resolving %s: %v", dir, err)
+	}
+	return resolved
+}
+
+// assertDownloadedBesideKind fails the test unless run made one download of
+// the pinned kind, to a file other than kind in c.localbin that was already a
+// regular file when curl was called. A file of its own beside kind makes
+// moving it over kind a rename within one directory, and means curl never
+// opens kind, which may be a link to the developer's file. The file existing
+// before curl runs shows make created it for the download: a name left for
+// curl to create is one a link could already occupy, which curl would follow.
+func assertDownloadedBesideKind(t *testing.T, c kindCheckout, run makeKindRun) {
+	t.Helper()
+	if len(run.curlCalls) != 1 || !strings.HasPrefix(run.curlCalls[0].url, kindDownloadPrefix) {
+		t.Fatalf("curl calls = %q, want one download of %s*", run.curlCalls, kindDownloadPrefix)
+	}
+	download := run.curlCalls[0].out
+	if !filepath.IsAbs(download) {
+		download = filepath.Join(c.dir, download)
+	}
+	if resolvedDir(t, filepath.Dir(download)) != resolvedDir(t, c.localbin) || filepath.Base(download) == "kind" {
+		t.Errorf("curl wrote to %s, want a file other than kind in %s", run.curlCalls[0].out, c.localbin)
+	}
+	if found := run.curlCalls[0].found; found != "file" {
+		t.Errorf("curl was handed %s with %s at that path, want a regular file make created for the download", run.curlCalls[0].out, found)
+	}
+}
+
+// assertPinnedKindAt fails the test unless path is a regular file, not a
+// link, with mode 755, that runs and reports kindPinLine.
+func assertPinnedKindAt(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+		t.Errorf("%s is %v after the install, want a regular file with mode 755", path, info.Mode())
+	}
+	out, err := exec.Command(path, "version").Output()
+	if err != nil {
+		t.Fatalf("running the installed kind: %v", err)
+	}
+	if got := strings.TrimSpace(string(out)); got != kindPinLine {
+		t.Errorf("installed kind reports %q, want %q", got, kindPinLine)
+	}
+}
+
+// assertOnlyKindIn fails the test when dir holds anything besides kind, such as
+// a download make kind left behind.
+func assertOnlyKindIn(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading %s: %v", dir, err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if len(names) != 1 || names[0] != "kind" {
+		t.Errorf("%s holds %q, want only kind", dir, names)
+	}
+}
+
+// TestMakeKindUsesAnOverrideOutsideBinAsSupplied is the regression test for
+// make kind downloading the pinned kind over a KIND the developer pointed at
+// their own binary outside bin/. Such a path is used as supplied: a note when
+// it reports another version, silence at the pin, and never a download. A
+// path that reaches outside bin/ through bin/.. is outside too: inside or
+// outside is decided on resolved directories, not on the path's text.
+func TestMakeKindUsesAnOverrideOutsideBinAsSupplied(t *testing.T) {
+	for _, tc := range []struct {
+		// spell is how KIND names outside/kind; nil names it by its
+		// absolute path.
+		spell             func(c kindCheckout) string
+		name, versionLine string
+		wantNote          bool
+	}{
+		{name: "older version", versionLine: kindOlderLine, wantNote: true},
+		{name: "pinned version", versionLine: kindPinLine, wantNote: false},
+		{
+			name: "older version through LOCALBIN/..", versionLine: kindOlderLine, wantNote: true,
+			spell: func(c kindCheckout) string {
+				return c.localbin + "/../" + filepath.Base(c.outside) + "/kind"
+			},
+		},
+		{
+			name: "older version through a relative bin/..", versionLine: kindOlderLine, wantNote: true,
+			spell: func(c kindCheckout) string {
+				return filepath.Base(c.localbin) + "/../" + filepath.Base(c.outside) + "/kind"
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKindCheckout(t)
+			path := filepath.Join(c.outside, "kind")
+			writeKind(t, path, tc.versionLine, 0o755)
+			before := readFile(t, path)
+			kind := path
+			if tc.spell != nil {
+				kind = tc.spell(c)
+			}
+
+			run := runMakeKind(t, c, kind, downloadCompletes)
+
+			if run.err != nil {
+				t.Fatalf("make kind failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
+			}
+			note := "Using " + kind + " as supplied; it does not report the pinned " + kindPin
+			if tc.wantNote && !strings.Contains(run.stdout, note) {
+				t.Errorf("stdout = %q, want it to contain %q", run.stdout, note)
+			}
+			if !tc.wantNote && run.stdout != "" {
+				t.Errorf("stdout = %q, want nothing for a kind at the pin", run.stdout)
+			}
+			if got := readFile(t, path); got != before {
+				t.Errorf("the supplied kind was rewritten:\n%s", got)
+			}
+			if len(run.curlCalls) != 0 {
+				t.Errorf("curl was called for a supplied kind: %q", run.curlCalls)
+			}
+			if _, err := os.Stat(filepath.Join(c.localbin, "kind")); !os.IsNotExist(err) {
+				t.Errorf("make kind created a kind in LOCALBIN (stat error %v)", err)
+			}
+		})
+	}
+}
+
+// TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable covers the error
+// half of the same rule: a KIND outside bin/ that is missing, not executable,
+// or a directory (which test -x accepts when it is searchable) fails make kind
+// with a message naming the path, instead of being downloaded into or passed
+// off as a kind.
+func TestMakeKindRejectsAnOverrideOutsideBinThatIsNotExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode // 0 leaves the path missing
+	}{
+		{name: "missing file", mode: 0},
+		{name: "file without the execute bit", mode: 0o644},
+		{name: "directory", mode: os.ModeDir | 0o755},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKindCheckout(t)
+			kind := filepath.Join(c.outside, "kind")
+			switch {
+			case tc.mode.IsDir():
+				if err := os.Mkdir(kind, tc.mode.Perm()); err != nil {
+					t.Fatalf("mkdir %s: %v", kind, err)
+				}
+				if err := os.Chmod(kind, tc.mode.Perm()); err != nil {
+					t.Fatalf("chmod %s: %v", kind, err)
+				}
+			case tc.mode != 0:
+				writeKind(t, kind, kindOlderLine, tc.mode)
+			}
+
+			run := runMakeKind(t, c, kind, downloadCompletes)
+
+			if run.err == nil {
+				t.Fatalf("make kind succeeded, want a failure\nstdout:\n%s", run.stdout)
+			}
+			if want := kind + " is outside " + c.localbin + " and is not an executable file"; !strings.Contains(run.stderr, want) {
+				t.Errorf("stderr = %q, want it to contain %q", run.stderr, want)
+			}
+			if len(run.curlCalls) != 0 {
+				t.Errorf("curl was called for a supplied kind: %q", run.curlCalls)
+			}
+			info, err := os.Stat(kind)
+			switch {
+			case tc.mode == 0 && !os.IsNotExist(err):
+				t.Errorf("make kind created the missing override (stat error %v)", err)
+			case tc.mode != 0 && err != nil:
+				t.Errorf("the supplied path is gone: %v", err)
+			case tc.mode != 0 && info.Mode()&(os.ModeDir|os.ModePerm) != tc.mode:
+				t.Errorf("the supplied path's mode changed from %v to %v", tc.mode, info.Mode())
+			}
+		})
+	}
+}
+
+// TestMakeKindInstallsThePinInsideBin keeps the default path working: a kind
+// in bin/ that is missing or reports another version is downloaded at the pin,
+// as docs/development.md promises for every install target. A relative ./ or
+// symlinked spelling of bin/ is still bin/, as the resolved-directory rule in
+// TestMakeKindUsesAnOverrideOutsideBinAsSupplied has it. A bin/kind that is a
+// symlink to the developer's own kind elsewhere is the regression case for
+// make kind writing the download through the link into that file: the link is
+// replaced by the pinned kind and the file it pointed to is left as it was.
+func TestMakeKindInstallsThePinInsideBin(t *testing.T) {
+	for _, tc := range []struct {
+		// spell is how KIND names localbin/kind; nil names it by its
+		// absolute path.
+		spell        func(t *testing.T, c kindCheckout) string
+		name         string
+		existingLine string
+		// linked makes localbin/kind a symlink to an older kind outside
+		// it instead of writing existingLine there.
+		linked bool
+	}{
+		{name: "missing kind", existingLine: ""},
+		{name: "older kind", existingLine: kindOlderLine},
+		{
+			name: "older kind spelled ./bin/kind", existingLine: kindOlderLine,
+			spell: func(_ *testing.T, c kindCheckout) string {
+				return "./" + filepath.Base(c.localbin) + "/kind"
+			},
+		},
+		{
+			name: "older kind through a symlink to bin/", existingLine: kindOlderLine,
+			spell: func(t *testing.T, c kindCheckout) string {
+				link := filepath.Join(c.dir, "linked bin")
+				if err := os.Symlink(c.localbin, link); err != nil {
+					t.Fatalf("symlink %s: %v", link, err)
+				}
+				return filepath.Join(link, "kind")
+			},
+		},
+		{name: "bin/kind a symlink to the developer's older kind", linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKindCheckout(t)
+			path := filepath.Join(c.localbin, "kind")
+			own, ownBefore := "", ""
+			switch {
+			case tc.linked:
+				own = linkOwnKind(t, c)
+				ownBefore = readFile(t, own)
+			case tc.existingLine != "":
+				writeKind(t, path, tc.existingLine, 0o755)
+			}
+			kind := path
+			if tc.spell != nil {
+				kind = tc.spell(t, c)
+			}
+
+			run := runMakeKind(t, c, kind, downloadCompletes)
+
+			if run.err != nil {
+				t.Fatalf("make kind failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
+			}
+			assertDownloadedBesideKind(t, c, run)
+			assertPinnedKindAt(t, path)
+			if tc.linked && readFile(t, own) != ownBefore {
+				t.Errorf("the developer's kind that bin/kind linked to was rewritten:\n%s", readFile(t, own))
+			}
+			assertOnlyKindIn(t, c.localbin)
+		})
+	}
+}
+
+// TestMakeKindFailsWhenTheDownloadFails covers a failed download over an older
+// kind in bin/, as a regular file or as a symlink to the developer's own kind:
+// make kind fails rather than exit 0, the older kind (and a link and the file
+// it points to) stays exactly as it was, and no partial download is left in
+// bin/. A transfer cut off partway is the case that wrote part of the new kind
+// over the older one when curl wrote to bin/kind itself.
+func TestMakeKindFailsWhenTheDownloadFails(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		download kindDownload
+		linked   bool
+	}{
+		{name: "404 over an older kind", download: downloadNotFound},
+		{name: "404 over a symlink to the developer's older kind", download: downloadNotFound, linked: true},
+		{name: "transfer cut off over an older kind", download: downloadCutOff},
+		{name: "transfer cut off over a symlink to the developer's older kind", download: downloadCutOff, linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKindCheckout(t)
+			kind := filepath.Join(c.localbin, "kind")
+			older := kind
+			if tc.linked {
+				older = linkOwnKind(t, c)
+			} else {
+				writeKind(t, kind, kindOlderLine, 0o755)
+			}
+			before := readFile(t, older)
+
+			run := runMakeKind(t, c, kind, tc.download)
+
+			if run.err == nil {
+				t.Fatalf("make kind succeeded after a failed download\nstdout:\n%s", run.stdout)
+			}
+			if len(run.curlCalls) != 1 {
+				t.Errorf("curl calls = %q, want one download attempt", run.curlCalls)
+			}
+			if tc.linked {
+				if target, err := os.Readlink(kind); err != nil || target != older {
+					t.Errorf("bin/kind no longer links to %s (link %q, error %v)", older, target, err)
+				}
+			}
+			if got := readFile(t, older); got != before {
+				t.Errorf("the older kind was rewritten:\n%s", got)
+			}
+			assertOnlyKindIn(t, c.localbin)
+		})
+	}
+}
+
+// TestMakeKindRefusesADirectoryAtBinKind keeps a directory at bin/kind, or a
+// symlink there to one, failing make kind without touching it, as it did when
+// curl could not write to that path: moving the download onto a directory
+// would put it inside the directory and succeed.
+func TestMakeKindRefusesADirectoryAtBinKind(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		linked bool
+	}{
+		{name: "plain directory"},
+		{name: "symlink to a directory", linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKindCheckout(t)
+			kind := filepath.Join(c.localbin, "kind")
+			dir := kind
+			if tc.linked {
+				dir = filepath.Join(c.outside, "tools")
+			}
+			writeFile(t, filepath.Join(dir, "note"), "keep\n")
+			if tc.linked {
+				if err := os.MkdirAll(c.localbin, 0o755); err != nil {
+					t.Fatalf("mkdir %s: %v", c.localbin, err)
+				}
+				if err := os.Symlink(dir, kind); err != nil {
+					t.Fatalf("symlink %s: %v", kind, err)
+				}
+			}
+
+			run := runMakeKind(t, c, kind, downloadCompletes)
+
+			if run.err == nil {
+				t.Fatalf("make kind succeeded with a directory at bin/kind\nstdout:\n%s", run.stdout)
+			}
+			if want := kind + " is a directory; remove it to install kind " + kindPin; !strings.Contains(run.stderr, want) {
+				t.Errorf("stderr = %q, want it to contain %q", run.stderr, want)
+			}
+			if len(run.curlCalls) != 0 {
+				t.Errorf("curl was called for a directory at bin/kind: %q", run.curlCalls)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("reading %s: %v", dir, err)
+			}
+			if len(entries) != 1 || entries[0].Name() != "note" {
+				t.Errorf("%s holds %v, want only note", dir, entries)
+			}
+			assertOnlyKindIn(t, c.localbin)
+		})
+	}
+}
+
+// The go-install-versioned tests run `make kustomize`, one of the install
+// targets built on that macro, with their own KUSTOMIZE_VERSION so a pin bump
+// never touches them. The version lines are `kustomize version` output of real
+// releases, the format the macro's version grep meets in use.
+const (
+	kustomizePin       = "v5.8.1"
+	kustomizePinLine   = "v5.8.1"
+	kustomizeOlderLine = "v5.4.3"
+)
+
+// makeInstallRun is one `make kustomize` in the repository root.
+type makeInstallRun struct {
+	stdout, stderr string
+	err            error
+	goInstalls     []string
+}
+
+// runMakeKustomize runs `make kustomize` against the real Makefile with
+// LOCALBIN and KUSTOMIZE set on the command line. A go stand-in first on PATH
+// records each `go install` and installs nothing, so a case wrongly sent to the
+// install branch fails at once on the macro's own test -x, with no download and
+// no retry wait; every other go command, such as the Makefile's go env, runs
+// the real go.
+func runMakeKustomize(t *testing.T, localbin, kustomize string) makeInstallRun {
+	t.Helper()
+
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolving repository root: %v", err)
+	}
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("finding go: %v", err)
+	}
+	stubs := t.TempDir()
+	goLog := filepath.Join(stubs, "go.log")
+	writeFile(t, filepath.Join(stubs, "go"), `#!/bin/sh
+if [ "$1" = install ]; then
+	printf '%s\n' "$*" >> "$GO_STUB_LOG"
+	exit 0
+fi
+exec "$GO_STUB_REAL" "$@"
+`)
+	if err := os.Chmod(filepath.Join(stubs, "go"), 0o755); err != nil {
+		t.Fatalf("chmod go stand-in: %v", err)
+	}
+
+	cmd := exec.Command("make", "--no-print-directory", "-C", root, "kustomize",
+		"LOCALBIN="+localbin, "KUSTOMIZE="+kustomize, "KUSTOMIZE_VERSION="+kustomizePin)
+	// A later PATH entry in Env wins over the inherited one.
+	cmd.Env = append(childMakeEnv(),
+		"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GO_STUB_LOG="+goLog,
+		"GO_STUB_REAL="+realGo,
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	run := makeInstallRun{err: cmd.Run(), stdout: stdout.String(), stderr: stderr.String()}
+
+	var exitErr *exec.ExitError
+	if run.err != nil && !errors.As(run.err, &exitErr) {
+		t.Fatalf("running make: %v", run.err)
+	}
+	if body, err := os.ReadFile(goLog); err == nil {
+		run.goInstalls = strings.Split(strings.TrimSpace(string(body)), "\n")
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("reading go log: %v", err)
+	}
+	return run
+}
+
+// writeKustomize writes a kustomize stand-in at path that prints versionLine
+// for any arguments, with the given mode.
+func writeKustomize(t *testing.T, path, versionLine string, mode os.FileMode) {
+	t.Helper()
+	writeFile(t, path, "#!/bin/sh\necho \""+versionLine+"\"\n")
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
+// installDirs returns a LOCALBIN that does not exist yet and an existing
+// directory beside it, both with a space in their path, as a checkout under
+// macOS ~/Library/Application Support has.
+func installDirs(t *testing.T) (localbin, outside string) {
+	t.Helper()
+	dir := t.TempDir()
+	outside = filepath.Join(dir, "own tools")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", outside, err)
+	}
+	return filepath.Join(dir, "local bin"), outside
+}
+
+// assertNothingInstalled checks that a run neither called go install nor left
+// a kustomize in LOCALBIN.
+func assertNothingInstalled(t *testing.T, run makeInstallRun, localbin string) {
+	t.Helper()
+	if len(run.goInstalls) != 0 {
+		t.Errorf("go install was called for a supplied kustomize: %q", run.goInstalls)
+	}
+	if _, err := os.Stat(filepath.Join(localbin, "kustomize")); !os.IsNotExist(err) {
+		t.Errorf("make kustomize created a kustomize in LOCALBIN (stat error %v)", err)
+	}
+}
+
+// TestMakeInstallTargetUsesAnOverrideOutsideBinAsSupplied is the regression
+// test for the install targets deleting a KUSTOMIZE (likewise CONTROLLER_GEN,
+// GOLANGCI_LINT, SETUP_ENVTEST) that the developer pointed at their own binary
+// outside bin/, then installing the pin into bin/ and failing. Such a path is
+// used as supplied: a note when it reports another version, silence at the pin,
+// and never an install. A path that passes through LOCALBIN on its way out of
+// it, LOCALBIN/../tool, is outside too and must not be deleted.
+func TestMakeInstallTargetUsesAnOverrideOutsideBinAsSupplied(t *testing.T) {
+	for _, tc := range []struct {
+		name, versionLine string
+		throughLocalbin   bool
+		wantNote          bool
+	}{
+		{name: "older version", versionLine: kustomizeOlderLine, wantNote: true},
+		{name: "pinned version", versionLine: kustomizePinLine, wantNote: false},
+		{name: "spelled through LOCALBIN/..", versionLine: kustomizeOlderLine, throughLocalbin: true, wantNote: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localbin, outside := installDirs(t)
+			kustomize := filepath.Join(outside, "kustomize")
+			writeKustomize(t, kustomize, tc.versionLine, 0o755)
+			before := readFile(t, kustomize)
+			// Plain concatenation: filepath.Join would clean the .. away.
+			supplied := kustomize
+			if tc.throughLocalbin {
+				supplied = localbin + "/../" + filepath.Base(outside) + "/kustomize"
+			}
+
+			run := runMakeKustomize(t, localbin, supplied)
+
+			if run.err != nil {
+				t.Fatalf("make kustomize failed: %v\nstdout:\n%s\nstderr:\n%s", run.err, run.stdout, run.stderr)
+			}
+			note := "Using " + supplied + " as supplied; it does not report the pinned " + kustomizePin
+			if tc.wantNote && !strings.Contains(run.stdout, note) {
+				t.Errorf("stdout = %q, want it to contain %q", run.stdout, note)
+			}
+			if !tc.wantNote && run.stdout != "" {
+				t.Errorf("stdout = %q, want nothing for a kustomize at the pin", run.stdout)
+			}
+			if got, err := os.ReadFile(kustomize); err != nil {
+				t.Errorf("the supplied kustomize is gone: %v", err)
+			} else if string(got) != before {
+				t.Errorf("the supplied kustomize was rewritten:\n%s", got)
+			}
+			assertNothingInstalled(t, run, localbin)
+		})
+	}
+}
+
+// TestMakeInstallTargetRejectsAnOverrideOutsideBinThatIsNotAnExecutableFile
+// covers the error half of the same rule: a KUSTOMIZE outside bin/ that is
+// missing, not executable or a directory fails with a message naming the path,
+// instead of being installed into or used. A directory is its own case because
+// test -x alone passes it: it is searchable.
+func TestMakeInstallTargetRejectsAnOverrideOutsideBinThatIsNotAnExecutableFile(t *testing.T) {
+	for _, tc := range []struct {
+		prepare func(t *testing.T, path string)
+		name    string
+	}{
+		{name: "missing file", prepare: func(*testing.T, string) {}},
+		{name: "file without the execute bit", prepare: func(t *testing.T, path string) {
+			writeKustomize(t, path, kustomizeOlderLine, 0o644)
+		}},
+		{name: "directory", prepare: func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", path, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localbin, outside := installDirs(t)
+			kustomize := filepath.Join(outside, "kustomize")
+			tc.prepare(t, kustomize)
+			before, statErr := os.Stat(kustomize)
+
+			run := runMakeKustomize(t, localbin, kustomize)
+
+			if run.err == nil {
+				t.Fatalf("make kustomize succeeded, want a failure\nstdout:\n%s", run.stdout)
+			}
+			if want := kustomize + " is outside " + localbin + " and is not an executable file"; !strings.Contains(run.stderr, want) {
+				t.Errorf("stderr = %q, want it to contain %q", run.stderr, want)
+			}
+			after, err := os.Stat(kustomize)
+			switch {
+			case statErr != nil && !os.IsNotExist(err):
+				t.Errorf("make kustomize created the missing override (stat error %v)", err)
+			case statErr == nil && err != nil:
+				t.Errorf("the supplied path is gone: %v", err)
+			case statErr == nil && after.Mode() != before.Mode():
+				t.Errorf("the supplied path's mode changed from %v to %v", before.Mode(), after.Mode())
+			}
+			assertNothingInstalled(t, run, localbin)
+		})
+	}
+}
+
+// deployImage is the IMG the make deploy and make bundle tests pass, so the
+// release image the Makefile pins never reaches them.
+const deployImage = "example.com/meshery-operator:test"
+
+// kustomizeName is kustomize's file name in every directory the make deploy
+// and make bundle tests put it, and the Makefile target that installs it.
+const kustomizeName = "kustomize"
+
+// deployKustomize is the kustomize stand-in the make deploy and make bundle
+// tests run. It reports the pin, and every call but the version probe appends
+// the directory it ran in, as pwd -P reports it, and its arguments to
+// $KUSTOMIZE_STUB_LOG.
+const deployKustomize = `#!/bin/sh
+if [ "$1" = version ]; then
+	echo "` + kustomizePinLine + `"
+	exit 0
+fi
+printf '%s|%s\n' "$(pwd -P)" "$*" >> "$KUSTOMIZE_STUB_LOG"
+`
+
+// deployCheckout stands in for a checkout that make deploy and make bundle run
+// in: dir, make's working directory, has a space in its path as a checkout
+// under macOS ~/Library/Application Support does, and holds config/manager for
+// the recipes to change into. The deployKustomize stand-in sits in the default
+// LOCALBIN, dir/bin, and in tools, outside LOCALBIN, so the install target uses
+// either as it is; log is where it records its calls. controllerGen does
+// nothing, for the manifests prerequisite.
+type deployCheckout struct {
+	dir, tools, controllerGen, log string
+}
+
+func newDeployCheckout(t *testing.T) deployCheckout {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "meshery operator")
+	c := deployCheckout{
+		dir:           dir,
+		tools:         filepath.Join(dir, "own tools"),
+		controllerGen: filepath.Join(dir, "own tools", "controller-gen"),
+		log:           filepath.Join(t.TempDir(), "kustomize.log"),
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "config", "manager"), 0o755); err != nil {
+		t.Fatalf("mkdir config/manager: %v", err)
+	}
+	for path, body := range map[string]string{
+		filepath.Join(dir, "bin", kustomizeName): deployKustomize,
+		filepath.Join(c.tools, kustomizeName):    deployKustomize,
+		c.controllerGen:                          "#!/bin/sh\n",
+	} {
+		writeFile(t, path, body)
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatalf("chmod %s: %v", path, err)
+		}
+	}
+	return c
+}
+
+// runMakeDeployTarget runs target against the real Makefile from c.dir, with
+// KUSTOMIZE set to kustomize and makeArgs on the command line, and returns
+// make's error and combined output with the kustomize calls c.log recorded.
+// kubectl and operator-sdk stand-ins first on PATH read their input and do
+// nothing else, so no cluster or bundle tooling is needed; a go stand-in
+// installs nothing, so a case wrongly sent to an install fails at once with no
+// download. The deployKustomize stand-in is on PATH too, for a KUSTOMIZE given
+// as a bare name.
+func runMakeDeployTarget(t *testing.T, c deployCheckout, target, kustomize string, makeArgs ...string) (calls []string, out string, runErr error) {
+	t.Helper()
+
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolving repository root: %v", err)
+	}
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("finding go: %v", err)
+	}
+	stubs := t.TempDir()
+	for name, body := range map[string]string{
+		kustomizeName:  deployKustomize,
+		"kubectl":      "#!/bin/sh\nexec cat >/dev/null\n",
+		"operator-sdk": "#!/bin/sh\nexec cat >/dev/null\n",
+		"go":           "#!/bin/sh\n[ \"$1\" = install ] && exit 0\nexec \"$GO_STUB_REAL\" \"$@\"\n",
+	} {
+		path := filepath.Join(stubs, name)
+		writeFile(t, path, body)
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatalf("chmod %s stand-in: %v", name, err)
+		}
+	}
+
+	args := append([]string{"--no-print-directory", "-f", filepath.Join(root, "Makefile"), target,
+		"KUSTOMIZE=" + kustomize, "KUSTOMIZE_VERSION=" + kustomizePin,
+		"CONTROLLER_GEN=" + c.controllerGen, "IMG=" + deployImage}, makeArgs...)
+	cmd := exec.Command("make", args...)
+	cmd.Dir = c.dir
+	// A later PATH entry in Env wins over the inherited one.
+	cmd.Env = append(childMakeEnv(),
+		"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GO_STUB_REAL="+realGo,
+		"KUSTOMIZE_STUB_LOG="+c.log,
+	)
+	body, runErr := cmd.CombinedOutput()
+
+	var exitErr *exec.ExitError
+	if runErr != nil && !errors.As(runErr, &exitErr) {
+		t.Fatalf("running make: %v", runErr)
+	}
+	if log, err := os.ReadFile(c.log); err == nil {
+		calls = strings.Split(strings.TrimSpace(string(log)), "\n")
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("reading kustomize log: %v", err)
+	}
+	return calls, string(body), runErr
+}
+
+// TestMakeDeployAndBundleRunKustomizeEditFromConfigManager is the regression
+// test for make deploy and make bundle failing with "No such file or
+// directory" on a relative KUSTOMIZE such as bin/kustomize: both run
+// kustomize edit set image after cd config/manager, where the relative path no
+// longer names the file. A relative KUSTOMIZE counts from the checkout root, as
+// it does for every other recipe, and an absolute one keeps working as it
+// already did. A bare name with no slash stays a PATH lookup in both
+// directories, as the shell makes it everywhere else. The install check
+// (make kustomize) reads a bare name as a file in the checkout root, so that
+// case skips it with -o kustomize to reach the recipe lines.
+func TestMakeDeployAndBundleRunKustomizeEditFromConfigManager(t *testing.T) {
+	for _, target := range []struct{ name, buildDir string }{
+		{name: "deploy", buildDir: "config/default"},
+		{name: "bundle", buildDir: "config/manifests"},
+	} {
+		for _, tc := range []struct {
+			spell    func(c deployCheckout) string
+			name     string
+			makeArgs []string
+		}{
+			{name: "relative bin/kustomize", spell: func(deployCheckout) string { return "bin/kustomize" }},
+			{name: "relative path with a space outside bin/", spell: func(deployCheckout) string { return "own tools/kustomize" }},
+			{name: "absolute path", spell: func(c deployCheckout) string { return filepath.Join(c.tools, kustomizeName) }},
+			{name: "bare name from PATH", spell: func(deployCheckout) string { return kustomizeName }, makeArgs: []string{"-o", kustomizeName}},
+		} {
+			t.Run("make "+target.name+", "+tc.name, func(t *testing.T) {
+				c := newDeployCheckout(t)
+				resolved, err := filepath.EvalSymlinks(c.dir)
+				if err != nil {
+					t.Fatalf("resolving %s: %v", c.dir, err)
+				}
+
+				calls, out, err := runMakeDeployTarget(t, c, target.name, tc.spell(c), tc.makeArgs...)
+
+				if err != nil {
+					t.Fatalf("make %s failed: %v\n%s", target.name, err, out)
+				}
+				want := []string{
+					filepath.Join(resolved, "config", "manager") + "|edit set image meshery/meshery-operator=" + deployImage,
+					resolved + "|build " + target.buildDir,
+				}
+				if !slices.Equal(calls, want) {
+					t.Errorf("kustomize calls = %q, want %q\nmake output:\n%s", calls, want, out)
+				}
+			})
+		}
 	}
 }

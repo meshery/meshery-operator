@@ -17,13 +17,15 @@ Every build/test/lint workflow is Makefile-driven (`make help` for the full
 categorized list). The Makefile installs `controller-gen`, `kustomize`, `setup-envtest`,
 `kind`, `golangci-lint`, and `opm` on demand into `./bin` at pinned versions - none need
 to be on `PATH`. Go version is pinned in `go.mod` (CI resolves it via `go-version-file`).
+The Makefile works from a checkout path containing a space; keep recipes that way
+([docs/development.md § Paths with spaces](docs/development.md#paths-with-spaces)).
 
 | Command | Purpose |
 |---|---|
 | `make build` | Compile `cmd/main.go` into `bin/manager`. |
 | `make test` | `manifests generate fmt vet`, then unit + envtest suites (auto-resolves `KUBEBUILDER_ASSETS` via `setup-envtest`). |
-| `go test ./pkg/...` | Just the fast unit tests (resource builders, pure helpers) - no control plane. |
-| `go test ./controllers/... ./pkg/broker/...` | Just the Ginkgo/Gomega envtest suites. |
+| `go test ./pkg/... -skip '^TestAPIs$'` | Just the fast unit tests (resource builders, pure helpers) - no control plane. The `-skip` leaves out `pkg/broker`'s envtest suite. |
+| `go test ./controllers/... ./pkg/broker/...` | Just the Ginkgo/Gomega envtest suites. Needs `KUBEBUILDER_ASSETS` set as `make test` sets it, or `BeforeSuite` fails ([docs/testing.md](docs/testing.md#2-integration-envtest)). |
 | `go test ./pkg/broker/... -run TestXxx` | Run a single Go test. |
 | `make lint` / `make lint-fix` | Run / auto-fix `golangci-lint`. |
 | `make manifests generate` | Regenerate CRDs, the RBAC `ClusterRole`, and `zz_generated.deepcopy.go` from `+kubebuilder` markers. **Required after any API type or marker change** - CI fails on drift. |
@@ -66,7 +68,7 @@ Full convention and example: [docs/errors.md](docs/errors.md).
 
 ## Testing
 
-Three tiers: unit (`go test ./pkg/...`), envtest (`make test`), and kind e2e
+Three tiers: unit (`go test ./pkg/... -skip '^TestAPIs$'`), envtest (`make test`), and kind e2e
 (`make integration-tests`). The release scripts in `hack/` are covered by Go tests in
 that same directory (`go test ./hack/...`), driven against a fixture copy of
 meshery/meshery's chart tree - refresh `hack/testdata/` when that chart's shape
@@ -100,10 +102,6 @@ domains. A hook registered in the tracked `.claude/settings.json` blocks any Bas
 (including `git commit`) or file write matching these patterns, so it applies to a fresh
 clone with no further setup. Shared agent configuration belongs in that tracked file;
 `.claude/settings.local.json` is per-developer state and is git-ignored.
-
-Cloned this repo before that split? Pulling that change deletes your local file and leaves
-the promoted hooks firing twice - recover it and prune them with
-[docs/development.md](docs/development.md#migrating-a-clone-made-before-the-split).
 
 ## Detailed documentation
 

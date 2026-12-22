@@ -18,6 +18,8 @@ package controllers
 
 import (
 	"context"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -36,10 +38,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	util "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -75,12 +79,16 @@ const (
 	legacyFailedCondition = "Failed"
 )
 
+// natsTokenSecretKey is the key in the meshery-nats-auth Secret holding the NATS token.
+const natsTokenSecretKey = "token"
+
 // +kubebuilder:rbac:groups=meshery.io,resources=meshsyncs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=meshery.io,resources=meshsyncs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=meshery.io,resources=meshsyncs/finalizers,verbs=update
 // +kubebuilder:rbac:groups=meshery.io,resources=brokers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=services;secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile reconciles the MeshSync resource
@@ -110,8 +118,13 @@ func (r *MeshSyncReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		return r.handleDeletion(ctx, log, baseResource)
 	}
 
-	if res, err := r.ensureFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
-		return res, err
+	// Kubernetes garbage-collects our dependents through their owner references.
+	// Retire the legacy finalizer on live objects before namespace teardown can
+	// remove the operator. Preserve finalizers installed by other controllers.
+	if util.ContainsFinalizer(baseResource, meshsyncFinalizer) {
+		if res, err := r.removeFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
+			return res, err
+		}
 	}
 	return r.performReconciliation(ctx, log, baseResource)
 
@@ -121,10 +134,32 @@ func (r *MeshSyncReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Watch Broker objects so a change to a referenced Broker's endpoint
 	// re-enqueues the MeshSync that consumes it, propagating the new BROKER_URL
 	// without manual intervention (WS-3 §4.3 #15, WS-4 §6.2.4).
+	// Watch the client Service for namespace-only references, which can work
+	// without a Broker object to trigger reconciliation.
+	// Own the mirrored auth Secret in addition to the Deployment so that deletion
+	// or out-of-band mutation of meshery-nats-auth re-enqueues MeshSync and
+	// self-heals the credential required by the pod's secretKeyRef.
+	// Watch the source auth Secret in the Broker namespace so that out-of-band
+	// token rotation propagates the latest token into mirrored Secrets.
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mesheryv1alpha1.MeshSync{}).
 		Owns(&appsv1.Deployment{}).
+		Owns(&corev1.Secret{}).
 		Watches(&mesheryv1alpha1.Broker{}, handler.EnqueueRequestsFromMapFunc(r.meshsyncsForBroker)).
+		Watches(
+			&corev1.Service{},
+			handler.EnqueueRequestsFromMapFunc(r.meshsyncsForBrokerService),
+			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+				return obj.GetName() == brokerpackage.NATSServiceName
+			})),
+		).
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.meshsyncsForAuthSecret),
+			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+				return obj != nil && obj.GetName() == brokerpackage.AuthSecretName
+			})),
+		).
 		Complete(r)
 }
 
@@ -172,6 +207,70 @@ func (r *MeshSyncReconciler) meshsyncsForBroker(ctx context.Context, obj client.
 	return requests
 }
 
+// meshsyncsForBrokerService enqueues MeshSyncs that resolve their broker
+// directly from the NATS client Service, including cross-namespace references.
+func (r *MeshSyncReconciler) meshsyncsForBrokerService(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj == nil || obj.GetName() != brokerpackage.NATSServiceName {
+		return nil
+	}
+	serviceNamespace := obj.GetNamespace()
+
+	var meshsyncs mesheryv1alpha1.MeshSyncList
+	if err := r.List(ctx, &meshsyncs); err != nil {
+		r.Log.Error(err, "unable to list MeshSync resources for Broker Service watch", "namespace", serviceNamespace)
+		return nil
+	}
+
+	var requests []reconcile.Request
+	for i := range meshsyncs.Items {
+		meshsync := &meshsyncs.Items[i]
+		broker := meshsync.Spec.Broker
+		if broker.Custom.URL == "" && broker.Native.Name == "" && broker.Native.Namespace == serviceNamespace {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(meshsync)})
+		}
+	}
+	return requests
+}
+
+// meshsyncsForAuthSecret maps changes to the source NATS auth Secret in a
+// Broker's namespace to reconcile requests for every MeshSync that references
+// that Broker namespace. This ensures that out-of-band token rotation in the
+// source Secret updates the mirrored Secret via Server-Side Apply.
+func (r *MeshSyncReconciler) meshsyncsForAuthSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj == nil || obj.GetName() != brokerpackage.AuthSecretName {
+		return nil
+	}
+	secretNamespace := obj.GetNamespace()
+	if secretNamespace == "" {
+		return nil
+	}
+
+	var meshsyncs mesheryv1alpha1.MeshSyncList
+	if err := r.List(ctx, &meshsyncs); err != nil {
+		r.Log.Error(err, "unable to list MeshSync resources for auth Secret watch", "secret", obj.GetName(), "namespace", secretNamespace)
+		return nil
+	}
+
+	var requests []reconcile.Request
+	for i := range meshsyncs.Items {
+		native := meshsyncs.Items[i].Spec.Broker.Native
+		if native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
+			continue
+		}
+		targetNamespace := native.Namespace
+		if targetNamespace == "" {
+			targetNamespace = meshsyncs.Items[i].Namespace
+		}
+		if targetNamespace == secretNamespace {
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+				Name:      meshsyncs.Items[i].Name,
+				Namespace: meshsyncs.Items[i].Namespace,
+			}})
+		}
+	}
+	return requests
+}
+
 // performReconciliation performs the main meshsync reconciliation logic
 func (r *MeshSyncReconciler) performReconciliation(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
 	// Set initial status to processing
@@ -193,9 +292,8 @@ func (r *MeshSyncReconciler) performReconciliation(ctx context.Context, log logr
 	}
 
 	// Check meshsync health
-	if err := r.checkMeshsyncHealth(ctx, baseResource); err != nil {
-		log.Info("Health check failed, will retry in 5 seconds", "error", err)
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
+	if retryAfter, healthErr := r.checkMeshsyncHealthStatus(ctx, baseResource); healthErr != nil {
+		return healthCheckResult(log, retryAfter, healthErr)
 	}
 
 	// Update status to Ready
@@ -216,13 +314,20 @@ func (r *MeshSyncReconciler) deployMeshsyncResources(ctx context.Context, log lo
 	return ctrl.Result{}, nil
 }
 
+func (r *MeshSyncReconciler) checkMeshsyncHealthStatus(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) (time.Duration, error) {
+	return checkWorkloadHealth(
+		func() error { return meshsyncpackage.CheckHealth(ctx, baseResource, r.Client) },
+		func(message string) {
+			_ = r.updateStatusCondition(ctx, baseResource, meshsyncReadyCondition, v1.ConditionFalse, healthCheckFailedReason, message)
+		},
+		meshsyncpackage.ErrMeshsyncReplicasNotReadyCode,
+		true,
+	)
+}
+
 func (r *MeshSyncReconciler) checkMeshsyncHealth(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) error {
-	if err := meshsyncpackage.CheckHealth(ctx, baseResource, r.Client); err != nil {
-		err = ErrCheckHealth(err)
-		_ = r.updateStatusCondition(ctx, baseResource, meshsyncReadyCondition, v1.ConditionFalse, "HealthCheckFailed", err.Error())
-		return err
-	}
-	return nil
+	_, err := r.checkMeshsyncHealthStatus(ctx, baseResource)
+	return err
 }
 
 func (r *MeshSyncReconciler) patchMeshsyncStatus(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
@@ -243,26 +348,6 @@ func (r *MeshSyncReconciler) patchMeshsyncStatus(ctx context.Context, log logr.L
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
-}
-
-func (r *MeshSyncReconciler) ensureFinalizer(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
-	if util.ContainsFinalizer(baseResource, meshsyncFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	log.Info("Adding finalizer to meshsync")
-	util.AddFinalizer(baseResource, meshsyncFinalizer)
-	if err := r.Update(ctx, baseResource); err != nil {
-		if kubeerror.IsConflict(err) {
-			log.Error(err, "Conflict while adding finalizer, requeuing to retry")
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		log.Error(err, "Failed to add finalizer")
-		return ctrl.Result{}, err
-	}
-	log.Info("Finalizer added successfully, requeuing for next reconcile")
-	return ctrl.Result{RequeueAfter: 0}, nil
-
 }
 
 func (r *MeshSyncReconciler) handleDeletion(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
@@ -292,7 +377,7 @@ func (r *MeshSyncReconciler) removeFinalizer(ctx context.Context, log logr.Logge
 		log.Error(err, "Failed to remove finalizer")
 		return ctrl.Result{}, err
 	}
-	log.Info("MeshSync finalizers executed successfully, resource will be deleted")
+	log.Info("MeshSync legacy finalizer removed")
 	return ctrl.Result{}, nil
 }
 
@@ -355,6 +440,13 @@ func (r *MeshSyncReconciler) updateStatusCondition(ctx context.Context, meshsync
 // it preserves namespace-only references by deriving the endpoint directly from
 // the namespace's client Service.
 func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) error {
+	if baseResource.Spec.Broker.Custom.URL != "" {
+		// Custom broker URLs may contain userinfo credentials; sanitize to keep
+		// the status field credential-free.
+		baseResource.Status.PublishingTo = sanitizePublishingURL(baseResource.Spec.Broker.Custom.URL)
+		return nil
+	}
+
 	nullNativeResource := mesheryv1alpha1.NativeMeshsyncBroker{}
 	if baseResource.Spec.Broker.Native != nullNativeResource {
 		brokerNamespace := baseResource.Spec.Broker.Native.Namespace
@@ -372,7 +464,7 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 			}
 		}
 
-		err := brokerpackage.GetEndpoint(ctx, brokerresource, r.Client, r.KubeConfig.Host)
+		err := brokerpackage.GetEndpoint(ctx, brokerresource, r.Client, apiServerHost(r.KubeConfig))
 		if err != nil {
 			return ErrGetEndpoint(err)
 		}
@@ -380,9 +472,6 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 		// token auth) reaches the MeshSync pod via a secretKeyRef and $(VAR)
 		// expansion, never through this broadly-readable field.
 		baseResource.Status.PublishingTo = natsURL(brokerresource.Status.Endpoint.Internal)
-	} else if baseResource.Spec.Broker.Custom.URL != "" {
-		// Add handler for custom broker config
-		baseResource.Status.PublishingTo = baseResource.Spec.Broker.Custom.URL
 	}
 
 	return nil
@@ -395,7 +484,7 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 // MeshSync's namespace, or "" when the broker runs without token auth (or a
 // custom broker URL is configured).
 func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mesheryv1alpha1.MeshSync) (string, error) {
-	if m.Spec.Broker.Native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
+	if m.Spec.Broker.Custom.URL != "" || m.Spec.Broker.Native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
 		return "", nil
 	}
 	brokerNamespace := m.Spec.Broker.Native.Namespace
@@ -408,6 +497,9 @@ func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mes
 			return "", nil // token auth not in use
 		}
 		return "", err
+	}
+	if len(src.Data[natsTokenSecretKey]) == 0 {
+		return "", ErrAuthSecretMissingToken(brokerNamespace, brokerpackage.AuthSecretName)
 	}
 	if brokerNamespace == m.Namespace {
 		return brokerpackage.AuthSecretName, nil
@@ -434,6 +526,26 @@ func natsURL(hostPort string) string {
 		return ""
 	}
 	return "nats://" + hostPort
+}
+
+// sanitizePublishingURL strips userinfo credentials (username, password, token)
+// from an endpoint URL so that status fields stay strictly credential-free.
+// Fails closed by returning an empty string if the URL cannot be safely parsed.
+func sanitizePublishingURL(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	normalized := rawURL
+	if !strings.Contains(rawURL, "://") {
+		normalized = "nats://" + rawURL
+	}
+	u, err := url.Parse(normalized)
+	if err == nil && u.Host != "" {
+		u.User = nil
+		return u.String()
+	}
+	// Fail closed if parsing fails or no valid host was extracted
+	return ""
 }
 
 // reconcileMeshsync drives the MeshSync Deployment to its desired state with a

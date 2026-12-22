@@ -37,7 +37,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	types "k8s.io/apimachinery/pkg/types"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -58,14 +60,95 @@ const (
 	brokerLabelValue = "broker"
 )
 
+func TestBrokerReadyTracksStatefulSetRollout(t *testing.T) {
+	const previousRevision, nextRevision = "previous", "next"
+	for _, tc := range []struct {
+		name            string
+		current, update string
+		observed        int64
+		updated         int32
+		staleCache      bool
+		wantReady       bool
+	}{
+		{name: "stale StatefulSet generation", observed: 1, current: previousRevision, update: previousRevision, updated: 1},
+		{name: "old pod still ready during rollout", observed: 2, current: previousRevision, update: nextRevision},
+		{name: "cache still reports the previous rollout complete", observed: 1, current: previousRevision, update: previousRevision, updated: 1, staleCache: true},
+		{name: "rollout complete", observed: 2, current: nextRevision, update: nextRevision, updated: 1, wantReady: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			scheme := runtime.NewScheme()
+			g.Expect(k8sscheme.AddToScheme(scheme)).To(Succeed())
+			g.Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+			broker := &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID, Generation: 2, Finalizers: []string{brokerFinalizer}},
+				Spec:       v1alpha1.BrokerSpec{Size: 1, Version: "2.14.2-alpine"},
+				Status: v1alpha1.BrokerStatus{Conditions: []metav1.Condition{{
+					Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: 1,
+					Reason: "ReconciliationSuccessful", Message: "Broker reconciled successfully", LastTransitionTime: metav1.Now(),
+				}}},
+			}
+			objects := []client.Object{broker, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.AuthSecretName, Namespace: broker.Namespace},
+				Data:       map[string][]byte{authTokenKey: []byte("test-token")},
+			}}
+			var appliedWorkload *v1.StatefulSet
+			for _, object := range brokerpackage.GetObjects(broker) {
+				if workload, ok := object.(*v1.StatefulSet); ok {
+					workload.Generation = 2
+					workload.Status = v1.StatefulSetStatus{
+						ObservedGeneration: tc.observed, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: tc.updated,
+						CurrentRevision: tc.current, UpdateRevision: tc.update,
+					}
+					appliedWorkload = workload.DeepCopy()
+					if tc.staleCache {
+						// The cached object's previous rollout is internally complete,
+						// but apply returns the newer generation from the API server.
+						workload.Generation = 1
+					}
+				}
+				objects = append(objects, object.(client.Object))
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(broker, &v1.StatefulSet{}).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if patch.Type() == types.ApplyPatchType {
+						if workload, ok := obj.(*v1.StatefulSet); ok {
+							appliedWorkload.DeepCopyInto(workload)
+						}
+						return nil
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			}).Build()
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+			_, err := r.performReconciliation(t.Context(), logr.Discard(), broker.DeepCopy())
+			g.Expect(err).NotTo(HaveOccurred())
+			current := &v1alpha1.Broker{}
+			g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(broker), current)).To(Succeed())
+			condition := meta.FindStatusCondition(current.Status.Conditions, "Ready")
+			g.Expect(condition).NotTo(BeNil())
+			wantStatus, wantReason := metav1.ConditionFalse, "RolloutInProgress"
+			if tc.wantReady {
+				wantStatus, wantReason = metav1.ConditionTrue, "ReconciliationSuccessful"
+			}
+			g.Expect(condition.Status).To(Equal(wantStatus))
+			g.Expect(condition.Reason).To(Equal(wantReason))
+			g.Expect(condition.ObservedGeneration).To(Equal(current.Generation))
+			g.Expect(current.Status.Endpoint.Internal).NotTo(BeEmpty(), "available replicas should keep the endpoint published")
+		})
+	}
+}
+
 // Fixture names shared by the Broker/MeshSync reconcile tests, kept in one
 // place so the repeated literals do not trip golangci-lint goconst.
 const (
 	testMesheryNamespace = "meshery"
 	testAppName          = "meshery"
 	testOtherNamespace   = "other-namespace"
+	testOtherSecretName  = "other-secret"
 	testOtherValue       = "other"
 	testBrokerName       = "test-broker"
+	testBrokerUID        = "broker-uid"
 	testOverrideBroker   = "override-broker"
 	testMeshSyncName     = "test-meshsync"
 	testSyncName         = "test-sync"
@@ -233,6 +316,7 @@ var _ = Describe("The test cases for customize resource: Broker's controller ", 
 			broker := &v1alpha1.Broker{}
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: defaultNamespace, Namespace: namespace}, broker)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(broker.GetFinalizers()).ShouldNot(ContainElement(brokerFinalizer))
 			Expect(k8sClient.Delete(ctx, broker)).Should(Succeed())
 		})
 	})
@@ -245,7 +329,7 @@ type brokerCleanupFixture struct {
 
 func newBrokerCleanupFixture() *brokerCleanupFixture {
 	one := int32(1)
-	b := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{Name: "custom-broker", Namespace: "migration", UID: "broker-uid"}, Spec: v1alpha1.BrokerSpec{Size: one}}
+	b := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{Name: "custom-broker", Namespace: "migration", UID: testBrokerUID}, Spec: v1alpha1.BrokerSpec{Size: one}}
 	b.Status.Endpoint.Internal = "meshery-nats.migration.svc.cluster.local:4222"
 	owner := *metav1.NewControllerRef(b, v1alpha1.GroupVersion.WithKind("Broker"))
 	f := &brokerCleanupFixture{broker: b, objects: []client.Object{b}}
@@ -310,6 +394,26 @@ func (f *brokerCleanupFixture) addMeshSyncNamespaceOnly() *v1.Deployment {
 	d.Generation = 2
 	d.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(m, v1alpha1.GroupVersion.WithKind(testMeshSyncKind))}
 	d.Status = v1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+	f.objects = append(f.objects, m, d)
+	return d
+}
+
+func (f *brokerCleanupFixture) addMeshSyncCombinedNativeAndCustom() *v1.Deployment {
+	m := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: "consumer-combined", Namespace: testOtherNamespace, UID: "meshsync-combined-uid"},
+		Spec: v1alpha1.MeshSyncSpec{
+			Size: 1,
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: f.broker.Name, Namespace: f.broker.Namespace},
+				Custom: v1alpha1.CustomMeshsyncBroker{URL: "nats://custom-broker.corp:4222"},
+			},
+		},
+	}
+	m.Status.PublishingTo = "nats://custom-broker.corp:4222"
+	d := meshsyncpackage.GetServerObject(m, "").(*v1.Deployment)
+	d.Generation = 2
+	d.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(m, v1alpha1.GroupVersion.WithKind(testMeshSyncKind))}
+	d.Status = v1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 0, ReadyReplicas: 0, AvailableReplicas: 0}
 	f.objects = append(f.objects, m, d)
 	return d
 }
@@ -380,6 +484,7 @@ func TestBrokerCleanupMigrationGate(t *testing.T) {
 			f.replacementStatefulSet().Status.ObservedGeneration = 0
 		}, pending: true},
 		{name: "cross namespace consumer ready", modify: func(f *brokerCleanupFixture) { f.addMeshSync() }, pending: false},
+		{name: "combined native and custom consumer ignored", modify: func(f *brokerCleanupFixture) { f.addMeshSyncCombinedNativeAndCustom() }, pending: false},
 		{name: "same namespace consumer defaulted ready", modify: func(f *brokerCleanupFixture) { f.addMeshSyncSameNamespaceDefaulted() }, pending: false},
 		{name: "same namespace consumer defaulted pending rollout", modify: func(f *brokerCleanupFixture) { f.addMeshSyncSameNamespaceDefaulted().Status.UpdatedReplicas = 0 }, pending: true},
 		{name: "namespace-only consumer pending rollout", modify: func(f *brokerCleanupFixture) { f.addMeshSyncNamespaceOnly().Status.UpdatedReplicas = 0 }, pending: true},
@@ -637,7 +742,7 @@ func TestBrokerCleanupEnvironmentSemantics(t *testing.T) {
 			brokerCleanupTestEnv(c, testNatsTokenEnv).ValueFrom.SecretKeyRef.Optional = &value
 		}},
 		{name: "wrong Secret name", modify: func(c *corev1.Container) {
-			brokerCleanupTestEnv(c, testNatsTokenEnv).ValueFrom.SecretKeyRef.Name = "other-secret"
+			brokerCleanupTestEnv(c, testNatsTokenEnv).ValueFrom.SecretKeyRef.Name = testOtherSecretName
 		}},
 		{name: "wrong Secret key", modify: func(c *corev1.Container) {
 			brokerCleanupTestEnv(c, testNatsTokenEnv).ValueFrom.SecretKeyRef.Key = "other-key"
@@ -687,7 +792,7 @@ func TestBrokerCleanupEnvironmentSemantics(t *testing.T) {
 		}},
 		{name: "duplicate token", modify: func(c *corev1.Container) {
 			duplicate := brokerCleanupTestEnv(c, testNatsTokenEnv).DeepCopy()
-			duplicate.ValueFrom.SecretKeyRef.Name = "other-secret"
+			duplicate.ValueFrom.SecretKeyRef.Name = testOtherSecretName
 			c.Env = append(c.Env, *duplicate)
 		}},
 		{name: "duplicate URL", modify: func(c *corev1.Container) {
@@ -806,7 +911,7 @@ func TestEnsureAuthSecret(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
-				Name: testBrokerName, Namespace: testMesheryNamespace, UID: "broker-uid",
+				Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
 			}}
 			objects := []client.Object{broker}
 			if tc.existing != nil {
@@ -838,6 +943,334 @@ func TestEnsureAuthSecret(t *testing.T) {
 			}
 			if tc.wantOther != "" && string(secret.Data[testOtherValue]) != tc.wantOther {
 				t.Errorf("other key = %q, want %q", secret.Data[testOtherValue], tc.wantOther)
+			}
+			if !metav1.IsControlledBy(secret, broker) {
+				t.Errorf("expected %s to have controller OwnerReference pointing to Broker %s", brokerpackage.AuthSecretName, broker.Name)
+			}
+		})
+	}
+}
+
+func TestEnsureAuthSecretOwnership(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+
+	t.Run("AlreadyControlledByBrokerSkipsUpdate", func(t *testing.T) {
+		broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
+			Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+		}}
+		existing := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      brokerpackage.AuthSecretName,
+				Namespace: testMesheryNamespace,
+			},
+			Data: map[string][]byte{authTokenKey: []byte("t-preexisting")},
+		}
+		if err := ctrl.SetControllerReference(broker, existing, scheme); err != nil {
+			t.Fatalf("SetControllerReference: %v", err)
+		}
+		updateCount := 0
+		base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, existing).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Update: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				updateCount++
+				return client.Update(ctx, obj, opts...)
+			},
+		})
+		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+		if err := r.ensureAuthSecret(ctx, broker); err != nil {
+			t.Fatalf("ensureAuthSecret: %v", err)
+		}
+		if updateCount != 0 {
+			t.Errorf("expected 0 updates for Secret already controlled by Broker, got %d", updateCount)
+		}
+	})
+
+	t.Run("PreExistingClusterRouteSecretGetsOwnerReference", func(t *testing.T) {
+		broker := &v1alpha1.Broker{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+			},
+			Spec: v1alpha1.BrokerSpec{Size: 3},
+		}
+		clientSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace},
+			Data:       map[string][]byte{authTokenKey: []byte("t-client")},
+		}
+		routeSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.RouteAuthSecretName, Namespace: testMesheryNamespace},
+			Data:       map[string][]byte{authTokenKey: {}},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, clientSecret, routeSecret).Build()
+		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+		if err := r.ensureAuthSecret(ctx, broker); err != nil {
+			t.Fatalf("ensureAuthSecret: %v", err)
+		}
+
+		for _, name := range []string{brokerpackage.AuthSecretName, brokerpackage.RouteAuthSecretName} {
+			got := &corev1.Secret{}
+			if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: testMesheryNamespace}, got); err != nil {
+				t.Fatalf("get %s: %v", name, err)
+			}
+			if !metav1.IsControlledBy(got, broker) {
+				t.Errorf("expected %s to have controller OwnerReference pointing to Broker %s", name, broker.Name)
+			}
+			if len(got.Data[authTokenKey]) == 0 {
+				t.Errorf("expected %s to have a non-empty token", name)
+			}
+		}
+	})
+}
+
+func TestEnsureAuthSecretExternalOwnership(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	isController := true
+	const otherUID = types.UID("other-controller-uid")
+
+	tests := []struct {
+		data        map[string][]byte
+		name        string
+		wantUpdates int
+	}{
+		{
+			name:        "valid token skips update and retains external controller",
+			data:        map[string][]byte{authTokenKey: []byte("t-external")},
+			wantUpdates: 0,
+		},
+		{
+			name:        "empty token repairs credential without re-owning",
+			data:        map[string][]byte{authTokenKey: {}},
+			wantUpdates: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
+				Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+			}}
+			existing := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      brokerpackage.AuthSecretName,
+					Namespace: testMesheryNamespace,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: "external-secrets.io/v1beta1",
+						Kind:       "ExternalSecret",
+						Name:       "external-nats-auth",
+						UID:        otherUID,
+						Controller: &isController,
+					}},
+				},
+				Data: tc.data,
+			}
+			updateCount := 0
+			base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, existing).Build()
+			c := interceptor.NewClient(base, interceptor.Funcs{
+				Update: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					updateCount++
+					return client.Update(ctx, obj, opts...)
+				},
+			})
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+			if err := r.ensureAuthSecret(ctx, broker); err != nil {
+				t.Fatalf("ensureAuthSecret: %v", err)
+			}
+			if updateCount != tc.wantUpdates {
+				t.Errorf("updateCount = %d, want %d", updateCount, tc.wantUpdates)
+			}
+
+			secret := &corev1.Secret{}
+			key := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace}
+			if err := c.Get(ctx, key, secret); err != nil {
+				t.Fatalf("get %s: %v", brokerpackage.AuthSecretName, err)
+			}
+			if len(secret.Data[authTokenKey]) == 0 {
+				t.Errorf("expected non-empty token on Secret")
+			}
+			if metav1.IsControlledBy(secret, broker) {
+				t.Errorf("Secret must not be re-owned by Broker when already controlled by another controller")
+			}
+			ctrlRef := metav1.GetControllerOf(secret)
+			if ctrlRef == nil || ctrlRef.UID != otherUID {
+				t.Errorf("controller OwnerReference = %+v, want UID %q", ctrlRef, otherUID)
+			}
+		})
+	}
+}
+
+func TestEnsureBrokerRouteSecret(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
+		Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+	}}
+	clientKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: broker.Namespace}
+	routeKey := types.NamespacedName{Name: brokerpackage.RouteAuthSecretName, Namespace: broker.Namespace}
+	const clientToken = "t-client"
+	clientSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: clientKey.Name, Namespace: clientKey.Namespace},
+		Data:       map[string][]byte{authTokenKey: []byte(clientToken)},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, clientSecret).Build()
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		t.Fatal(err)
+	}
+	routeSecret := &corev1.Secret{}
+	if err := c.Get(ctx, routeKey, routeSecret); !apierrors.IsNotFound(err) {
+		t.Fatalf("standalone broker must have no route Secret, got %v", err)
+	}
+
+	broker.Spec.Size = 3
+	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, routeKey, routeSecret); err != nil {
+		t.Fatal(err)
+	}
+	routeToken := routeSecret.StringData[authTokenKey]
+	if routeToken == "" || routeToken == clientToken || !metav1.IsControlledBy(routeSecret, broker) {
+		t.Fatal("the broker must own a non-empty route credential separate from its client token")
+	}
+
+	// Simulate the API server storing StringData as Data.
+	routeSecret.Data = map[string][]byte{authTokenKey: []byte(routeToken)}
+	routeSecret.StringData = nil
+	if err := c.Update(ctx, routeSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, routeKey, routeSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, clientKey, clientSecret); err != nil {
+		t.Fatal(err)
+	}
+	if string(routeSecret.Data[authTokenKey]) != routeToken || string(clientSecret.Data[authTokenKey]) != clientToken {
+		t.Fatal("reconciling the broker must preserve both credentials")
+	}
+}
+
+func TestAPIServerHost(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  *rest.Config
+		want string
+	}{
+		{
+			name: "nil config returns empty string",
+			cfg:  nil,
+			want: "",
+		},
+		{
+			name: "empty host returns empty string",
+			cfg:  &rest.Config{},
+			want: "",
+		},
+		{
+			name: "configured host is preserved",
+			cfg:  &rest.Config{Host: "https://apiserver.example.com:6443"},
+			want: "https://apiserver.example.com:6443",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := apiServerHost(tc.cfg); got != tc.want {
+				t.Errorf("apiServerHost() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	wantInternal := testNatsClusterIP + ":4222"
+
+	tests := []struct {
+		svcSpec      corev1.ServiceSpec
+		kubeConfig   *rest.Config
+		name         string
+		wantExternal string
+		svcStatus    corev1.ServiceStatus
+	}{
+		{
+			name: "ClusterIP with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeClusterIP,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+		},
+		{
+			name: "NodePort with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+		},
+		{
+			name: "NodePort with configured KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+			kubeConfig:   &rest.Config{Host: "https://nodeport-api.example.com:6443"},
+			wantExternal: "nodeport-api.example.com:30422",
+		},
+		{
+			name: "LoadBalancer with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeLoadBalancer,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+			svcStatus: corev1.ServiceStatus{
+				LoadBalancer: corev1.LoadBalancerStatus{
+					Ingress: []corev1.LoadBalancerIngress{{IP: "203.0.113.10"}},
+				},
+			},
+			wantExternal: "203.0.113.10:4222",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+			}
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      natsObjectName,
+					Namespace: testMesheryNamespace,
+				},
+				Spec:   tc.svcSpec,
+				Status: tc.svcStatus,
+			}
+
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service).Build()
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: tc.kubeConfig}
+
+			if err := r.getBrokerEndpoint(context.Background(), logr.Discard(), broker); err != nil {
+				t.Fatalf("getBrokerEndpoint failed: %v", err)
+			}
+			if broker.Status.Endpoint.Internal != wantInternal {
+				t.Errorf("Endpoint.Internal = %q, want %q", broker.Status.Endpoint.Internal, wantInternal)
+			}
+			if broker.Status.Endpoint.External != tc.wantExternal {
+				t.Errorf("Endpoint.External = %q, want %q", broker.Status.Endpoint.External, tc.wantExternal)
 			}
 		})
 	}

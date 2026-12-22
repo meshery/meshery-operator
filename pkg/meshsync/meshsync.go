@@ -104,7 +104,7 @@ func GetServerObject(m *mesheryv1alpha1.MeshSync, tokenSecret string, opts ...Se
 		applyImage(&obj.Spec.Template.Spec.Containers[0], m.Spec.Repository, m.Spec.Version)
 		version := effectiveVersion(m.Spec.Repository, m.Spec.Version)
 		applyProbes(&obj.Spec.Template.Spec.Containers[0], version)
-		setBrokerURL(&obj.Spec.Template.Spec.Containers[0], m.Status.PublishingTo, tokenSecret)
+		setBrokerURL(&obj.Spec.Template.Spec.Containers[0], resolveBrokerURL(m), tokenSecret)
 	}
 	for _, opt := range opts {
 		opt(obj)
@@ -129,6 +129,29 @@ func effectiveVersion(repository, version string) string {
 	lastColon := strings.LastIndex(repo, ":")
 	if lastColon > lastSlash {
 		return utils.NormalizeImageTag(repo[lastColon+1:])
+// resolveBrokerURL determines the target NATS endpoint URL for the MeshSync pod.
+// When a custom broker URL is configured on spec, that URL is used (preserving
+// any userinfo credentials required for container authentication). Otherwise,
+// it falls back to the endpoint recorded in status.publishingTo.
+func resolveBrokerURL(m *mesheryv1alpha1.MeshSync) string {
+	if m != nil && m.Spec.Broker.Custom.URL != "" {
+		return m.Spec.Broker.Custom.URL
+	}
+	if m != nil {
+		return m.Status.PublishingTo
+	}
+	return ""
+}
+
+// resolveVersion is the single place spec.version becomes a concrete image tag.
+// An unset spec.version falls back to the pinned defaultMeshSyncVersion (never
+// a moving channel tag - WS-3 §4.3 #9/#28), and a v-prefixed semver is
+// normalised to the bare form the registry actually publishes. Everything
+// downstream - image tag, pull policy, probe selection - reads this one value,
+// so the default can never take a different code path from an explicit pin.
+func resolveVersion(version string) string {
+	if version == "" {
+		return defaultMeshSyncVersion
 	}
 	return defaultMeshSyncVersion
 }
@@ -239,6 +262,7 @@ func setBrokerURL(container *corev1.Container, rawURL, tokenSecret string) {
 	}
 	value := ensureNatsScheme(rawURL)
 	if tokenSecret == "" {
+		container.Env = removeEnv(container.Env, natsTokenEnv)
 		setEnvValue(container, brokerURLEnv, value)
 		return
 	}

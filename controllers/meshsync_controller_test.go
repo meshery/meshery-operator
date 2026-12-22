@@ -44,6 +44,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
+const (
+	testMsExplicit         = "ms-explicit"
+	testMsDefaulted        = "ms-defaulted"
+	testMsCrossNs          = "ms-cross-ns"
+	testMsOtherNsDefaulted = "ms-other-ns-defaulted"
+	testMsNoNative         = "ms-no-native"
+)
+
 var _ = Describe("The test cases for customize resource: MeshSync's controller ", func() {
 
 	var (
@@ -115,6 +123,7 @@ var _ = Describe("The test cases for customize resource: MeshSync's controller "
 			meshSync := &v1alpha1.MeshSync{}
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: defaultNamespace, Namespace: namespace}, meshSync)
 			Expect(err).ToNot(HaveOccurred())
+			Expect(meshSync.GetFinalizers()).ShouldNot(ContainElement(meshsyncFinalizer))
 			Expect(k8sClient.Delete(ctx, meshSync)).Should(Succeed())
 		})
 	})
@@ -277,6 +286,89 @@ func TestMeshSyncReconcileBrokerConfig(t *testing.T) {
 	})
 }
 
+func TestMeshSyncReconcileBrokerConfigNilKubeConfig(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	tests := []struct {
+		name      string
+		svcSpec   corev1.ServiceSpec
+		svcStatus corev1.ServiceStatus
+	}{
+		{
+			name: "ClusterIP with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeClusterIP,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+		},
+		{
+			name: "NodePort with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+		},
+		{
+			name: "LoadBalancer with nil KubeConfig",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeLoadBalancer,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+			svcStatus: corev1.ServiceStatus{
+				LoadBalancer: corev1.LoadBalancerStatus{
+					Ingress: []corev1.LoadBalancerIngress{{IP: "203.0.113.11"}},
+				},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+			}
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      natsObjectName,
+					Namespace: testMesheryNamespace,
+				},
+				Spec:   tc.svcSpec,
+				Status: tc.svcStatus,
+			}
+			meshsync := &v1alpha1.MeshSync{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testMeshSyncName,
+					Namespace: testMesheryNamespace,
+				},
+				Spec: v1alpha1.MeshSyncSpec{
+					Broker: v1alpha1.MeshsyncBroker{
+						Native: v1alpha1.NativeMeshsyncBroker{
+							Name:      testBrokerName,
+							Namespace: testMesheryNamespace,
+						},
+					},
+				},
+			}
+
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service, meshsync).Build()
+			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+			if err := r.reconcileBrokerConfig(context.Background(), meshsync); err != nil {
+				t.Fatalf("reconcileBrokerConfig with nil KubeConfig failed: %v", err)
+			}
+			if meshsync.Status.PublishingTo != testNatsURL {
+				t.Errorf("PublishingTo = %q, want %q", meshsync.Status.PublishingTo, testNatsURL)
+			}
+		})
+	}
+}
+
 // TestMeshSyncReconcileBrokerConfigOverrides covers the override, not-found,
 // and custom-URL paths. It is split from TestMeshSyncReconcileBrokerConfig so
 // neither function exceeds the cyclop complexity limit.
@@ -437,13 +529,47 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 		}
 	})
 
+	t.Run("CustomBrokerURLWithNativeSetReturnsEmpty", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      brokerpackage.AuthSecretName,
+				Namespace: testMesheryNamespace,
+			},
+			Data: map[string][]byte{natsTokenSecretKey: []byte("test-token")},
+		}
+		m := &v1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{Name: testSyncName, Namespace: testMesheryNamespace},
+			Spec: v1alpha1.MeshSyncSpec{
+				Broker: v1alpha1.MeshsyncBroker{
+					Native: v1alpha1.NativeMeshsyncBroker{
+						Name:      testBrokerName,
+						Namespace: testMesheryNamespace,
+					},
+					Custom: v1alpha1.CustomMeshsyncBroker{
+						URL: "nats://external-nats.corp.internal:4222",
+					},
+				},
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, m).Build()
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+		secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if secretName != "" {
+			t.Errorf("secretName = %q, want empty when custom URL is configured", secretName)
+		}
+	})
+
 	t.Run("SameNamespaceExplicit", func(t *testing.T) {
 		secret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      brokerpackage.AuthSecretName,
 				Namespace: testMesheryNamespace,
 			},
-			Data: map[string][]byte{"token": []byte("test-token")},
+			Data: map[string][]byte{natsTokenSecretKey: []byte("test-token")},
 		}
 		m := &v1alpha1.MeshSync{
 			ObjectMeta: metav1.ObjectMeta{Name: testSyncName, Namespace: testMesheryNamespace},
@@ -474,7 +600,7 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 				Name:      brokerpackage.AuthSecretName,
 				Namespace: testMesheryNamespace,
 			},
-			Data: map[string][]byte{"token": []byte("test-token")},
+			Data: map[string][]byte{natsTokenSecretKey: []byte("test-token")},
 		}
 		// Namespace omitted in native
 		m := &v1alpha1.MeshSync{
@@ -523,6 +649,143 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 			t.Errorf("secretName = %q, want empty", secretName)
 		}
 	})
+}
+
+func TestMeshSyncEnsureBrokerTokenSecretCrossNamespace(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	tokenVal := []byte("cross-ns-token")
+	srcSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      brokerpackage.AuthSecretName,
+			Namespace: testMesheryNamespace,
+		},
+		Data: map[string][]byte{authTokenKey: tokenVal},
+	}
+	m := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testSyncName,
+			Namespace: testOtherNamespace,
+			UID:       types.UID("test-meshsync-uid"),
+		},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+			},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(srcSecret, m).Build()
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if secretName != brokerpackage.AuthSecretName {
+		t.Errorf("secretName = %q, want %q", secretName, brokerpackage.AuthSecretName)
+	}
+
+	mirrored := &corev1.Secret{}
+	mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testOtherNamespace}
+	if err := c.Get(context.Background(), mirrorKey, mirrored); err != nil {
+		t.Fatalf("failed to get mirrored secret in %s: %v", testOtherNamespace, err)
+	}
+	if string(mirrored.Data[authTokenKey]) != string(tokenVal) {
+		t.Errorf("token = %q, want %q", string(mirrored.Data[authTokenKey]), string(tokenVal))
+	}
+	ownerRef := metav1.GetControllerOf(mirrored)
+	if ownerRef == nil {
+		t.Fatal("mirrored secret missing controller owner reference")
+	}
+	if ownerRef.Name != testSyncName || ownerRef.UID != m.UID {
+		t.Errorf("ownerRef = %+v, want controller owner pointing to %s", ownerRef, testSyncName)
+	}
+}
+
+func TestMeshSyncEnsureBrokerTokenSecretMissingToken(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	tests := []struct {
+		secretData map[string][]byte
+		name       string
+		crossNs    bool
+	}{
+		{
+			secretData: map[string][]byte{},
+			name:       "SameNamespaceEmptyData",
+			crossNs:    false,
+		},
+		{
+			secretData: map[string][]byte{authTokenKey: []byte("")},
+			name:       "SameNamespaceEmptyTokenValue",
+			crossNs:    false,
+		},
+		{
+			secretData: map[string][]byte{"other-key": []byte("some-value")},
+			name:       "CrossNamespaceMissingTokenKey",
+			crossNs:    true,
+		},
+		{
+			secretData: nil,
+			name:       "CrossNamespaceNilData",
+			crossNs:    true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			targetNs := testMesheryNamespace
+			if tt.crossNs {
+				targetNs = testOtherNamespace
+			}
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      brokerpackage.AuthSecretName,
+					Namespace: testMesheryNamespace,
+				},
+				Data: tt.secretData,
+			}
+			m := &v1alpha1.MeshSync{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testSyncName,
+					Namespace: targetNs,
+					UID:       types.UID("test-ms-token-uid"),
+				},
+				Spec: v1alpha1.MeshSyncSpec{
+					Broker: v1alpha1.MeshsyncBroker{
+						Native: v1alpha1.NativeMeshsyncBroker{
+							Name:      testBrokerName,
+							Namespace: testMesheryNamespace,
+						},
+					},
+				},
+			}
+
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, m).Build()
+			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+			secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+			if err == nil {
+				t.Fatal("expected error for tokenless auth Secret, got nil")
+			}
+			if code := meshkiterrors.GetCode(err); code != ErrAuthSecretMissingTokenCode {
+				t.Errorf("error code = %q, want %q (err: %v)", code, ErrAuthSecretMissingTokenCode, err)
+			}
+			if secretName != "" {
+				t.Errorf("secretName = %q, want empty", secretName)
+			}
+
+			if tt.crossNs {
+				mirror := &corev1.Secret{}
+				mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testOtherNamespace}
+				if getErr := c.Get(context.Background(), mirrorKey, mirror); !apierrors.IsNotFound(getErr) {
+					t.Errorf("expected mirrored secret to not exist, got err: %v", getErr)
+				}
+			}
+		})
+	}
 }
 
 // TestMeshSyncFailuresAreReportedOnReady verifies broker config, workload apply,
@@ -637,7 +900,7 @@ func TestMeshSyncMeshsyncsForBroker(t *testing.T) {
 	// MeshSync 1: explicit namespace
 	msExplicit := &v1alpha1.MeshSync{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ms-explicit",
+			Name:      testMsExplicit,
 			Namespace: testMesheryNamespace,
 		},
 		Spec: v1alpha1.MeshSyncSpec{
@@ -652,7 +915,7 @@ func TestMeshSyncMeshsyncsForBroker(t *testing.T) {
 	// MeshSync 2: omitted namespace (defaults to meshery)
 	msDefaulted := &v1alpha1.MeshSync{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ms-defaulted",
+			Name:      testMsDefaulted,
 			Namespace: testMesheryNamespace,
 		},
 		Spec: v1alpha1.MeshSyncSpec{
@@ -666,7 +929,7 @@ func TestMeshSyncMeshsyncsForBroker(t *testing.T) {
 	// MeshSync 3: explicit cross-namespace reference (in other-namespace referencing meshery/test-broker)
 	msCrossNamespace := &v1alpha1.MeshSync{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ms-cross-ns",
+			Name:      testMsCrossNs,
 			Namespace: testOtherNamespace,
 		},
 		Spec: v1alpha1.MeshSyncSpec{
@@ -681,7 +944,7 @@ func TestMeshSyncMeshsyncsForBroker(t *testing.T) {
 	// MeshSync 4: defaulted broker reference in another namespace (must NOT match meshery/test-broker)
 	msOtherNsDefaulted := &v1alpha1.MeshSync{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ms-other-ns-defaulted",
+			Name:      testMsOtherNsDefaulted,
 			Namespace: testOtherNamespace,
 		},
 		Spec: v1alpha1.MeshSyncSpec{
@@ -738,7 +1001,7 @@ func TestMeshSyncMeshsyncsForBroker(t *testing.T) {
 	// MeshSync 8: consumer with no native broker configured (must NOT match meshery/test-broker)
 	msNoNative := &v1alpha1.MeshSync{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "ms-no-native",
+			Name:      testMsNoNative,
 			Namespace: testMesheryNamespace,
 		},
 	}
@@ -768,13 +1031,13 @@ func TestMeshSyncMeshsyncsForBroker(t *testing.T) {
 			desc      string
 			want      bool
 		}{
-			{"ms-explicit", testMesheryNamespace, "missing request for ms-explicit in meshery", true},
-			{"ms-defaulted", testMesheryNamespace, "missing request for ms-defaulted in meshery", true},
-			{"ms-cross-ns", testOtherNamespace, "missing request for ms-cross-ns in other-namespace", true},
+			{testMsExplicit, testMesheryNamespace, "missing request for ms-explicit in meshery", true},
+			{testMsDefaulted, testMesheryNamespace, "missing request for ms-defaulted in meshery", true},
+			{testMsCrossNs, testOtherNamespace, "missing request for ms-cross-ns in other-namespace", true},
 			{"ms-ns-only", testMesheryNamespace, "missing request for ms-ns-only in meshery", true},
-			{"ms-other-ns-defaulted", testOtherNamespace, "unexpected request for ms-other-ns-defaulted; namespace isolation was violated", false},
+			{testMsOtherNsDefaulted, testOtherNamespace, "unexpected request for ms-other-ns-defaulted; namespace isolation was violated", false},
 			{"ms-other-ns-only", testOtherNamespace, "unexpected request for ms-other-ns-only; namespace isolation was violated", false},
-			{"ms-no-native", testMesheryNamespace, "unexpected request for ms-no-native; unconfigured native broker was matched", false},
+			{testMsNoNative, testMesheryNamespace, "unexpected request for ms-no-native; unconfigured native broker was matched", false},
 		}
 		for _, tc := range expectedRequests {
 			if matched[types.NamespacedName{Name: tc.name, Namespace: tc.namespace}] != tc.want {
@@ -820,4 +1083,269 @@ func TestMeshSyncMeshsyncsForBroker(t *testing.T) {
 			t.Errorf("expected nil for empty broker name, got %+v", reqs)
 		}
 	})
+}
+
+func TestMeshSyncMeshsyncsForAuthSecret(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	msExplicit := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testMsExplicit, Namespace: testMesheryNamespace},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: testBrokerName, Namespace: testMesheryNamespace},
+			},
+		},
+	}
+	msDefaulted := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testMsDefaulted, Namespace: testMesheryNamespace},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: testBrokerName},
+			},
+		},
+	}
+	msCrossNamespace := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testMsCrossNs, Namespace: testOtherNamespace},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: testBrokerName, Namespace: testMesheryNamespace},
+			},
+		},
+	}
+	msOtherNsDefaulted := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testMsOtherNsDefaulted, Namespace: testOtherNamespace},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: testBrokerName},
+			},
+		},
+	}
+	msNoNative := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testMsNoNative, Namespace: testMesheryNamespace},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(msExplicit, msDefaulted, msCrossNamespace, msOtherNsDefaulted, msNoNative).Build()
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	t.Run("MatchesAuthSecretAndEnqueuesConsumers", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      brokerpackage.AuthSecretName,
+				Namespace: testMesheryNamespace,
+			},
+		}
+		reqs := r.meshsyncsForAuthSecret(context.Background(), secret)
+		if len(reqs) != 3 {
+			t.Fatalf("expected 3 reconcile requests for auth secret in %s, got %d: %+v", testMesheryNamespace, len(reqs), reqs)
+		}
+		matched := map[types.NamespacedName]bool{}
+		for _, req := range reqs {
+			matched[req.NamespacedName] = true
+		}
+		expected := []struct {
+			desc      string
+			name      string
+			namespace string
+			want      bool
+		}{
+			{"expected request for ms-explicit", testMsExplicit, testMesheryNamespace, true},
+			{"expected request for ms-defaulted", testMsDefaulted, testMesheryNamespace, true},
+			{"expected request for cross-namespace ms-cross-ns", testMsCrossNs, testOtherNamespace, true},
+			{"unexpected request for ms-other-ns-defaulted", testMsOtherNsDefaulted, testOtherNamespace, false},
+			{"unexpected request for ms-no-native", testMsNoNative, testMesheryNamespace, false},
+		}
+		for _, tc := range expected {
+			if matched[types.NamespacedName{Name: tc.name, Namespace: tc.namespace}] != tc.want {
+				t.Errorf("%s", tc.desc)
+			}
+		}
+	})
+
+	t.Run("NonMatchingSecretNameReturnsNil", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      testOtherSecretName,
+				Namespace: testMesheryNamespace,
+			},
+		}
+		if reqs := r.meshsyncsForAuthSecret(context.Background(), secret); len(reqs) != 0 {
+			t.Errorf("expected 0 requests for non-auth secret, got %d", len(reqs))
+		}
+	})
+
+	t.Run("NilAndEmptySecretReturnNil", func(t *testing.T) {
+		if reqs := r.meshsyncsForAuthSecret(context.Background(), nil); reqs != nil {
+			t.Errorf("expected nil for nil obj, got %+v", reqs)
+		}
+		emptySecret := &corev1.Secret{}
+		if reqs := r.meshsyncsForAuthSecret(context.Background(), emptySecret); reqs != nil {
+			t.Errorf("expected nil for empty secret, got %+v", reqs)
+		}
+		noNsSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.AuthSecretName}}
+		if reqs := r.meshsyncsForAuthSecret(context.Background(), noNsSecret); reqs != nil {
+			t.Errorf("expected nil for secret without namespace, got %+v", reqs)
+		}
+	})
+}
+
+//nolint:gosec // G101: fixture URLs test userinfo sanitization, not credentials
+func TestSanitizePublishingURL(t *testing.T) {
+	const cleanBrokerURL = "nats://clean-broker.corp.internal:4222"
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "empty input",
+			input:    "",
+			expected: "",
+		},
+		{
+			name:     "clean URL without credentials",
+			input:    cleanBrokerURL,
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with username and password",
+			input:    "nats://user:pass@clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with token-only userinfo",
+			input:    "nats://tokenVal@clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with encoded credentials and special characters",
+			input:    "nats://user%20name:custom%40auth!@clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with IPv6 host and credentials",
+			input:    "nats://user:pass@[2001:db8::1]:4222",
+			expected: "nats://[2001:db8::1]:4222",
+		},
+		{
+			name:     "URL without port and credentials",
+			input:    "nats://user:pass@broker.corp.internal",
+			expected: "nats://broker.corp.internal",
+		},
+		{
+			name:     "bare scheme-less URL with credentials",
+			input:    "user:pass@clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "bare scheme-less URL without credentials",
+			input:    "clean-broker.corp.internal:4222",
+			expected: cleanBrokerURL,
+		},
+		{
+			name:     "URL with alternative scheme and credentials",
+			input:    "tls://user:pass@clean-broker.corp.internal:4222",
+			expected: "tls://clean-broker.corp.internal:4222",
+		},
+		{
+			name:     "malformed URL with invalid percent escape fails closed",
+			input:    "nats://user:pass@%zz:4222",
+			expected: "",
+		},
+		{
+			name:     "URL without host fails closed",
+			input:    "nats://",
+			expected: "",
+		},
+		{
+			name:     "URL with credentials but empty host fails closed",
+			input:    "nats://user:pass@",
+			expected: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := sanitizePublishingURL(tt.input)
+			if got != tt.expected {
+				t.Errorf("sanitizePublishingURL(%q) = %q, want %q", tt.input, got, tt.expected)
+			}
+		})
+	}
+}
+
+//nolint:gosec // G101: fixture URLs test userinfo sanitization, not credentials
+func TestMeshSyncReconcileBrokerConfigCustomURLSanitization(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	const (
+		customURLWithUserinfo = "nats://user:pass@external-nats.corp.internal:4222"
+		sanitizedURL          = "nats://external-nats.corp.internal:4222"
+	)
+
+	meshsync := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testMeshSyncName,
+			Namespace: testMesheryNamespace,
+		},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Custom: v1alpha1.CustomMeshsyncBroker{
+					URL: customURLWithUserinfo,
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(meshsync).Build()
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+	err := r.reconcileBrokerConfig(context.Background(), meshsync)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if meshsync.Status.PublishingTo != sanitizedURL {
+		t.Errorf("PublishingTo = %q, want sanitized %q", meshsync.Status.PublishingTo, sanitizedURL)
+	}
+}
+
+//nolint:gosec // G101: fixture URLs test userinfo sanitization, not credentials
+func TestMeshSyncReconcileBrokerConfigCustomURLPrecedence(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	const (
+		customURLWithUserinfo = "nats://user:pass@external-nats.corp.internal:4222"
+		sanitizedURL          = "nats://external-nats.corp.internal:4222"
+	)
+
+	meshsync := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testMeshSyncName,
+			Namespace: testMesheryNamespace,
+		},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+				Custom: v1alpha1.CustomMeshsyncBroker{
+					URL: customURLWithUserinfo,
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(meshsync).Build()
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+	err := r.reconcileBrokerConfig(context.Background(), meshsync)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if meshsync.Status.PublishingTo != sanitizedURL {
+		t.Errorf("PublishingTo = %q, want sanitized %q", meshsync.Status.PublishingTo, sanitizedURL)
+	}
 }

@@ -71,11 +71,16 @@ so the webhook must be running for either version to be served.
 
 ## Controllers (`controllers/`)
 
-Both reconcilers follow the same shape (`Reconcile` → finalizer → main reconcile
+Both reconcilers follow the same shape (`Reconcile` → main reconcile
 → health check → status patch) and implement:
 
-- **Finalizers** - owned objects are cleaned up on delete before the finalizer
-  clears.
+- **Deletion** - Kubernetes garbage-collects owned resources through controller
+  owner references, including when the operator disappears during namespace
+  deletion. On upgrade, reconciliation removes the operator's legacy finalizer
+  from live Broker and MeshSync objects. Let the upgraded operator reconcile
+  existing objects before deleting the namespace. If an object is already
+  terminating with the legacy finalizer, a running operator must complete
+  cleanup before namespace deletion can finish.
 - **Typed status `Conditions`** via `meta.SetStatusCondition`.
 - **An "update existing owned object" path** - on reconcile, existing owned
   objects are synced toward the desired spec.
@@ -88,13 +93,17 @@ Each `Reconcile` uses one `defer` with **named return values** to record
 manager with leader election (stable lease `meshery-operator-leader.meshery.io`),
 `healthz`/`readyz`, and a metrics server.
 
+MeshSync watches the `meshery-nats` client Service for namespace-only native
+Broker references. A Service event queues MeshSync resources that reference its
+namespace, even when there is no Broker custom resource. Reconciliation updates
+the Deployment's `BROKER_URL` and MeshSync's `status.publishing-to` from the
+current Service endpoint.
+
 ### Known structural debt (tracked in the modernization plan)
 
 - The reconcile sync overwrites `existing.Spec = desired.Spec` and gates on
   `Semantic.DeepEqual`, which fights server-defaulted fields and can hot-loop.
   Server-Side Apply replaces this in WS-3 (#785).
-- Only the primary workload is `Owns()`'d; the broker `Service`/`ConfigMap`s are
-  not watched, so endpoint changes are not re-triggered (WS-3).
 - Endpoint derivation performs blocking TCP dials in the reconcile path; it
   becomes a pure, non-blocking function over the `Service` in WS-3/WS-4.
 
@@ -110,9 +119,14 @@ Workload manifests are produced two different ways, one per CRD:
 - `pkg/meshsync/resources.go` - the MeshSync `Deployment` is a hand-authored Go
   struct (no Helm, no embedded YAML).
 
-`pkg/broker/broker.go` derives the broker endpoint and checks health via
-`ReadyReplicas`. `pkg/meshsync/meshsync.go` injects the broker URL and checks
-health. MeshSync's container probes are version-gated (`applyProbes`): pods
+`pkg/broker/broker.go` derives the broker endpoint and checks availability via
+`ReadyReplicas`. The Broker controller reports `Ready=True` for the current
+generation only when the StatefulSet returned by Server-Side Apply has observed
+its generation and has all desired replicas updated and ready on the same
+revision. During a rollout, available replicas can still serve the published
+endpoint while the Broker reports `Ready=False` with `RolloutInProgress`.
+`pkg/meshsync/meshsync.go` injects the broker URL and checks health. MeshSync's
+container probes are version-gated (`applyProbes`): pods
 running MeshSync ≥ v1.0.1 - the first release that serves `/healthz` (liveness)
 and `/readyz` (readiness, 503 until the broker connects) on the client port -
 get httpGet probes, while older images, moving channel tags a user pins
@@ -261,6 +275,15 @@ no Helm runtime dependency and applies the rendered manifest itself. Change the
 NATS topology by editing `pkg/broker/chart/values.yaml` (or bumping the chart
 version), then run `make nats-manifests`. CI has a drift gate for the rendered
 output.
+
+The base chart runs one NATS server. When `Broker.spec.size` is greater than
+one, the broker builder adds a NATS cluster configuration with a route for
+each StatefulSet pod through the headless Service. The route port (6222) is
+added to the NATS container and headless Service. Clients continue to use
+the normal client Service, and NATS does not advertise individual pod
+addresses to them. Routes require a password read from the broker-owned
+`meshery-nats-route-auth` Secret. MeshSync and Meshery Server use the separate
+client token. An omitted size or a size of one uses the base chart configuration.
 
 ## Typed client (`pkg/client/v1alpha1`)
 
