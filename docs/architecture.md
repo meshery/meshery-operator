@@ -91,9 +91,10 @@ controller-runtime's default, pinned by a test).
 | unset or empty | only one present | Exit with MeshKit error `1028` (a broken mount, not an absent one). |
 | anything else | not inspected | Exit with MeshKit error `1026`. |
 
-A certificate path that exists but cannot be inspected, is a directory, or is
-an empty file (a Secret that is not fully synced) exits with `1029` in every
-mode that inspects it.
+A certificate path that exists but cannot be inspected, is a directory or
+another kind of non-regular file, is an empty file (a Secret that is not fully
+synced), or cannot be opened by the manager's user (a Secret mounted with a
+mode that user may not read) exits with `1029` in every mode that inspects it.
 
 The unset row is the fail-safe one. Operator Helm charts older than `v1.0.51`
 set no `ENABLE_WEBHOOKS`, mount no certificate, and pull the moving

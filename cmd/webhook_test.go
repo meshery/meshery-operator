@@ -35,9 +35,28 @@ const (
 	certOnly      certState = "cert without key"
 	keyOnly       certState = "key without cert"
 	certPathIsDir certState = "cert path is a directory"
-	certEmpty     certState = "empty cert with key"
-	keyEmpty      certState = "cert with empty key"
+	// The cert path leads to a device: it stands for any path that is neither a
+	// regular file nor a directory, such as a pipe.
+	certNotRegular certState = "cert path is a device"
+	certEmpty      certState = "empty cert with key"
+	keyEmpty       certState = "cert with empty key"
+	// The files exist and are not empty, but the manager's user may not read the cert.
+	certNoRead certState = "unreadable cert with key"
 )
+
+// makeUnreadable takes every permission off the file at path. It skips the test
+// where that does not stop this user from reading the file: root, and file
+// systems without permission bits.
+func makeUnreadable(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatalf("removing read permission from %s: %v", path, err)
+	}
+	if f, err := os.Open(filepath.Clean(path)); err == nil {
+		_ = f.Close()
+		t.Skip("this user can read a file with mode 0000, so the state cannot be built here")
+	}
+}
 
 // optionsWithCerts returns the production webhook options re-pointed at a fresh
 // temporary directory populated per state. Only CertDir is overridden, so the
@@ -76,12 +95,21 @@ func optionsWithCerts(t *testing.T, state certState) webhook.Options {
 			t.Fatalf("creating directory at cert path: %v", err)
 		}
 		write(opts.KeyName)
+	case certNotRegular:
+		if err := os.Symlink(os.DevNull, filepath.Join(opts.CertDir, opts.CertName)); err != nil {
+			t.Skipf("cannot link the cert path to %s: %v", os.DevNull, err)
+		}
+		write(opts.KeyName)
 	case certEmpty:
 		writeEmpty(opts.CertName)
 		write(opts.KeyName)
 	case keyEmpty:
 		write(opts.CertName)
 		writeEmpty(opts.KeyName)
+	case certNoRead:
+		write(opts.CertName)
+		write(opts.KeyName)
+		makeUnreadable(t, filepath.Join(opts.CertDir, opts.CertName))
 	default:
 		t.Fatalf("unknown cert state %q", state)
 	}
@@ -89,7 +117,7 @@ func optionsWithCerts(t *testing.T, state certState) webhook.Options {
 }
 
 func TestResolveWebhookEnablement(t *testing.T) {
-	allStates := []certState{certNone, certBoth, certOnly, keyOnly, certPathIsDir, certEmpty, keyEmpty}
+	allStates := []certState{certNone, certBoth, certOnly, keyOnly, certPathIsDir, certNotRegular, certEmpty, keyEmpty, certNoRead}
 
 	// want describes one outcome: either an enablement or a MeshKit error code.
 	type want struct {
@@ -110,14 +138,16 @@ func TestResolveWebhookEnablement(t *testing.T) {
 		// Unset: the old-chart case (meshery/meshery#22555). Serve only when the
 		// certificate is fully mounted; run without webhooks when it is absent.
 		{env: "", outcomes: map[certState]want{
-			certNone:      disabledWarn,
-			certBoth:      enabled,
-			certOnly:      fails(ErrWebhookServingCertIncompleteCode),
-			keyOnly:       fails(ErrWebhookServingCertIncompleteCode),
-			certPathIsDir: fails(ErrWebhookServingCertUnreadableCode),
-			// Serving an empty file would fail later, inside mgr.Start.
-			certEmpty: fails(ErrWebhookServingCertUnreadableCode),
-			keyEmpty:  fails(ErrWebhookServingCertUnreadableCode),
+			certNone:       disabledWarn,
+			certBoth:       enabled,
+			certOnly:       fails(ErrWebhookServingCertIncompleteCode),
+			keyOnly:        fails(ErrWebhookServingCertIncompleteCode),
+			certPathIsDir:  fails(ErrWebhookServingCertUnreadableCode),
+			certNotRegular: fails(ErrWebhookServingCertUnreadableCode),
+			// Serving an empty or unreadable file would fail later, inside mgr.Start.
+			certEmpty:  fails(ErrWebhookServingCertUnreadableCode),
+			keyEmpty:   fails(ErrWebhookServingCertUnreadableCode),
+			certNoRead: fails(ErrWebhookServingCertUnreadableCode),
 		}},
 		// Whitespace-only is treated as unset, not as an invalid value.
 		{env: "  ", outcomes: map[certState]want{
@@ -126,13 +156,15 @@ func TestResolveWebhookEnablement(t *testing.T) {
 		}},
 		// Explicit true: a missing certificate is a misconfiguration.
 		{env: "true", outcomes: map[certState]want{
-			certNone:      fails(ErrWebhookServingCertMissingCode),
-			certBoth:      enabled,
-			certOnly:      fails(ErrWebhookServingCertMissingCode),
-			keyOnly:       fails(ErrWebhookServingCertMissingCode),
-			certPathIsDir: fails(ErrWebhookServingCertUnreadableCode),
-			certEmpty:     fails(ErrWebhookServingCertUnreadableCode),
-			keyEmpty:      fails(ErrWebhookServingCertUnreadableCode),
+			certNone:       fails(ErrWebhookServingCertMissingCode),
+			certBoth:       enabled,
+			certOnly:       fails(ErrWebhookServingCertMissingCode),
+			keyOnly:        fails(ErrWebhookServingCertMissingCode),
+			certPathIsDir:  fails(ErrWebhookServingCertUnreadableCode),
+			certNotRegular: fails(ErrWebhookServingCertUnreadableCode),
+			certEmpty:      fails(ErrWebhookServingCertUnreadableCode),
+			keyEmpty:       fails(ErrWebhookServingCertUnreadableCode),
+			certNoRead:     fails(ErrWebhookServingCertUnreadableCode),
 		}},
 		// The Helm chart quotes a bool; accept every ParseBool spelling.
 		{env: "TRUE", outcomes: map[certState]want{
@@ -145,13 +177,15 @@ func TestResolveWebhookEnablement(t *testing.T) {
 		}},
 		// Explicit false: never serve, and never inspect the certificate.
 		{env: "false", outcomes: map[certState]want{
-			certNone:      disabled,
-			certBoth:      disabled,
-			certOnly:      disabled,
-			keyOnly:       disabled,
-			certPathIsDir: disabled,
-			certEmpty:     disabled,
-			keyEmpty:      disabled,
+			certNone:       disabled,
+			certBoth:       disabled,
+			certOnly:       disabled,
+			keyOnly:        disabled,
+			certPathIsDir:  disabled,
+			certNotRegular: disabled,
+			certEmpty:      disabled,
+			keyEmpty:       disabled,
+			certNoRead:     disabled,
 		}},
 		{env: "False", outcomes: map[certState]want{
 			certNone: disabled,
