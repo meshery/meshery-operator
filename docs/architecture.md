@@ -276,6 +276,9 @@ NATS topology by editing `pkg/broker/chart/values.yaml` (or bumping the chart
 version), then run `make nats-manifests`. CI has a drift gate for the rendered
 output.
 
+The values raise the NATS `max_payload` from its 1 MB default to 8 MB, the most
+NATS recommends, because MeshSync publishes whole Kubernetes objects.
+
 The base chart runs one NATS server. When `Broker.spec.size` is greater than
 one, the broker builder adds a NATS cluster configuration with a route for
 each StatefulSet pod through the headless Service. The route port (6222) is

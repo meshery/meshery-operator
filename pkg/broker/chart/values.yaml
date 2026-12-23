@@ -32,6 +32,9 @@ config:
   monitor:
     enabled: true
   merge:
+    # MeshSync publishes whole Kubernetes objects, and a large ConfigMap encoded
+    # as JSON exceeds the NATS default of 1 MB. 8 MB is the most NATS recommends.
+    max_payload: 8388608
     # Token authorization; the token is supplied at runtime from the
     # meshery-nats-auth Secret the operator generates (never committed).
     authorization:
