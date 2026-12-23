@@ -31,10 +31,11 @@ import (
 // manager serves the v1alpha1 <-> v1alpha2 conversion webhooks.
 const enableWebhooksEnv = "ENABLE_WEBHOOKS"
 
-// webhookServerOptions is the ONE description of the webhook server. The
-// manager is built from it and resolveWebhookEnablement checks the serving
-// certificate against it, so the path the decision inspects is by construction
-// the path the server would load.
+// webhookServerOptions is the ONE description of the webhook server. main builds
+// it once and hands the same value to resolveWebhookEnablement, which checks the
+// serving certificate against it, and to newManagerOptions, which builds the
+// server from it, so the path the decision inspects is by construction the path
+// the server would load.
 //
 // CertDir, CertName and KeyName are stated explicitly instead of left to
 // controller-runtime's (unexported) defaulting so that both consumers read the
@@ -70,7 +71,8 @@ type webhookEnablement struct {
 //     exits with a structured message instead of crash-looping inside the
 //     manager on "open .../tls.crt: no such file or directory".
 //   - "false" (any ParseBool false form): do not serve them.
-//   - unset or empty: serve them only when both the certificate and key exist.
+//   - unset or empty: serve them only when both the certificate and key exist
+//     (an empty file is a broken mount and returns an error).
 //     When neither exists the manager runs without them (Enabled=false and
 //     Warn=true, with a Reason the caller logs as a warning). Operator charts
 //     older than v1.0.51 set no ENABLE_WEBHOOKS and mount no certificate, and
@@ -128,9 +130,10 @@ func resolveWebhookEnablement(enableWebhooks string, opts webhook.Options) (webh
 }
 
 // missingServingCertFiles returns which of the given files do not exist. Any
-// other stat failure, or a path that is a directory, is returned as an error:
-// it is a broken mount, not an absent one, and treating it as absent would
-// silently turn the webhooks off.
+// other stat failure, a path that is a directory, or an empty file is returned
+// as an error: it is a broken mount, not an absent one. Treating it as absent
+// would silently turn the webhooks off, and serving it would fail later inside
+// mgr.Start, when the server loads the certificate.
 func missingServingCertFiles(paths ...string) ([]string, error) {
 	var missing []string
 	for _, p := range paths {
@@ -142,6 +145,9 @@ func missingServingCertFiles(paths ...string) ([]string, error) {
 			return nil, ErrWebhookServingCertUnreadable(p, err.Error())
 		case info.IsDir():
 			return nil, ErrWebhookServingCertUnreadable(p, "the path is a directory, not a file")
+		case info.Size() == 0:
+			// For example a Secret that is not fully synced yet.
+			return nil, ErrWebhookServingCertUnreadable(p, "the file is empty")
 		}
 	}
 	return missing, nil

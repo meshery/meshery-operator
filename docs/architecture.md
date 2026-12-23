@@ -75,8 +75,9 @@ Helm chart ships the CRDs with strategy `None` and needs no webhook.
 
 Whether the manager serves the conversion webhooks is decided once at startup
 by `resolveWebhookEnablement` (`cmd/webhook.go`), against the certificate
-location in `webhookServerOptions` - the same options the webhook server is
-built from, so the check and the server cannot disagree about the path
+location in `webhookServerOptions`. `main` builds those options once and
+passes the same value to the check and to the webhook server, so the two
+cannot disagree about the path
 (`<os.TempDir()>/k8s-webhook-server/serving-certs/{tls.crt,tls.key}`,
 controller-runtime's default, pinned by a test).
 
@@ -90,8 +91,9 @@ controller-runtime's default, pinned by a test).
 | unset or empty | only one present | Exit with MeshKit error `1028` (a broken mount, not an absent one). |
 | anything else | not inspected | Exit with MeshKit error `1026`. |
 
-A certificate path that exists but cannot be inspected, or is a directory,
-exits with `1029` in every mode that inspects it.
+A certificate path that exists but cannot be inspected, is a directory, or is
+an empty file (a Secret that is not fully synced) exits with `1029` in every
+mode that inspects it.
 
 The unset row is the fail-safe one. Operator Helm charts older than `v1.0.51`
 set no `ENABLE_WEBHOOKS`, mount no certificate, and pull the moving

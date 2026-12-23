@@ -35,6 +35,8 @@ const (
 	certOnly      certState = "cert without key"
 	keyOnly       certState = "key without cert"
 	certPathIsDir certState = "cert path is a directory"
+	certEmpty     certState = "empty cert with key"
+	keyEmpty      certState = "cert with empty key"
 )
 
 // optionsWithCerts returns the production webhook options re-pointed at a fresh
@@ -45,11 +47,20 @@ func optionsWithCerts(t *testing.T, state certState) webhook.Options {
 	opts := webhookServerOptions()
 	opts.CertDir = t.TempDir()
 
-	write := func(name string) {
+	writeContent := func(name string, content []byte) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(opts.CertDir, name), []byte("test"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(opts.CertDir, name), content, 0o600); err != nil {
 			t.Fatalf("writing %s: %v", name, err)
 		}
+	}
+	write := func(name string) {
+		t.Helper()
+		writeContent(name, []byte("test"))
+	}
+	// A zero-byte file, as a Secret that is not fully synced leaves behind.
+	writeEmpty := func(name string) {
+		t.Helper()
+		writeContent(name, nil)
 	}
 	switch state {
 	case certNone:
@@ -65,6 +76,12 @@ func optionsWithCerts(t *testing.T, state certState) webhook.Options {
 			t.Fatalf("creating directory at cert path: %v", err)
 		}
 		write(opts.KeyName)
+	case certEmpty:
+		writeEmpty(opts.CertName)
+		write(opts.KeyName)
+	case keyEmpty:
+		write(opts.CertName)
+		writeEmpty(opts.KeyName)
 	default:
 		t.Fatalf("unknown cert state %q", state)
 	}
@@ -72,7 +89,7 @@ func optionsWithCerts(t *testing.T, state certState) webhook.Options {
 }
 
 func TestResolveWebhookEnablement(t *testing.T) {
-	allStates := []certState{certNone, certBoth, certOnly, keyOnly, certPathIsDir}
+	allStates := []certState{certNone, certBoth, certOnly, keyOnly, certPathIsDir, certEmpty, keyEmpty}
 
 	// want describes one outcome: either an enablement or a MeshKit error code.
 	type want struct {
@@ -98,6 +115,9 @@ func TestResolveWebhookEnablement(t *testing.T) {
 			certOnly:      fails(ErrWebhookServingCertIncompleteCode),
 			keyOnly:       fails(ErrWebhookServingCertIncompleteCode),
 			certPathIsDir: fails(ErrWebhookServingCertUnreadableCode),
+			// Serving an empty file would fail later, inside mgr.Start.
+			certEmpty: fails(ErrWebhookServingCertUnreadableCode),
+			keyEmpty:  fails(ErrWebhookServingCertUnreadableCode),
 		}},
 		// Whitespace-only is treated as unset, not as an invalid value.
 		{env: "  ", outcomes: map[certState]want{
@@ -111,6 +131,8 @@ func TestResolveWebhookEnablement(t *testing.T) {
 			certOnly:      fails(ErrWebhookServingCertMissingCode),
 			keyOnly:       fails(ErrWebhookServingCertMissingCode),
 			certPathIsDir: fails(ErrWebhookServingCertUnreadableCode),
+			certEmpty:     fails(ErrWebhookServingCertUnreadableCode),
+			keyEmpty:      fails(ErrWebhookServingCertUnreadableCode),
 		}},
 		// The Helm chart quotes a bool; accept every ParseBool spelling.
 		{env: "TRUE", outcomes: map[certState]want{
@@ -128,6 +150,8 @@ func TestResolveWebhookEnablement(t *testing.T) {
 			certOnly:      disabled,
 			keyOnly:       disabled,
 			certPathIsDir: disabled,
+			certEmpty:     disabled,
+			keyEmpty:      disabled,
 		}},
 		{env: "False", outcomes: map[certState]want{
 			certNone: disabled,

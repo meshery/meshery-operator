@@ -80,7 +80,7 @@ func resolveLeaderElectionNamespace(flagNamespace string) string {
 	return strings.TrimSpace(flagNamespace)
 }
 
-func newManagerOptions(cfg managerConfig, leaderElectionNamespace string) ctrl.Options {
+func newManagerOptions(cfg managerConfig, leaderElectionNamespace string, webhookOpts webhook.Options) ctrl.Options {
 	return ctrl.Options{
 		Scheme: scheme,
 		Metrics: server.Options{
@@ -93,9 +93,9 @@ func newManagerOptions(cfg managerConfig, leaderElectionNamespace string) ctrl.O
 			FilterProvider: filters.WithAuthenticationAndAuthorization,
 		},
 		HealthProbeBindAddress: cfg.probeAddr,
-		// The same options resolveWebhookEnablement checks, so the server and
-		// the check use the same certificate path.
-		WebhookServer:           webhook.NewServer(webhookServerOptions()),
+		// The options resolveWebhookEnablement checked, passed in rather than
+		// built again, so the server loads the certificate the check inspected.
+		WebhookServer:           webhook.NewServer(webhookOpts),
 		LeaderElection:          cfg.enableLeaderElection,
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: leaderElectionNamespace,
@@ -144,7 +144,7 @@ func main() {
 	}
 	logWebhookEnablement(webhooks, webhookOpts.CertDir)
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), newManagerOptions(cfg, leaderElectionNamespace))
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), newManagerOptions(cfg, leaderElectionNamespace, webhookOpts))
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)

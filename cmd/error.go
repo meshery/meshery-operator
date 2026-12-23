@@ -63,11 +63,11 @@ func ErrWebhookServingCertIncomplete(certDir string, missing []string) error {
 }
 
 // ErrWebhookServingCertUnreadable is returned when a serving certificate path
-// exists but cannot be inspected or is not a file.
+// exists but cannot be inspected, is not a file, or is empty.
 func ErrWebhookServingCertUnreadable(path, cause string) error {
 	return meshkiterrors.New(ErrWebhookServingCertUnreadableCode, meshkiterrors.Fatal,
 		[]string{"The webhook serving certificate cannot be read"},
 		[]string{path + ": " + cause},
-		[]string{"The certificate path is not a readable file: a permission problem, or a volume mounted over the file path"},
+		[]string{"The certificate path is not a readable file: a permission problem, a volume mounted over the file path, or an empty file from a Secret that is not fully synced"},
 		[]string{"Mount the serving certificate Secret as a directory holding tls.crt and tls.key, readable by the manager's user"})
 }

@@ -121,10 +121,26 @@ make deploy IMG=meshery/meshery-operator:dev
 `make run` leaves `ENABLE_WEBHOOKS` unset and mounts no serving certificate,
 so the manager logs `WARNING: conversion webhooks disabled` and runs without
 them. `make install` applies the CRDs with conversion strategy `Webhook`, so
-in that state the API server cannot serve `v1alpha1` (the non-storage
-version); `v1alpha2` works. To exercise conversion locally, place a
-certificate and key at `${TMPDIR:-/tmp}/k8s-webhook-server/serving-certs/{tls.crt,tls.key}`
-and run `ENABLE_WEBHOOKS=true make run`. The full contract is in
+in that state the API server cannot serve a stored object as `v1alpha1` (the
+non-storage version); `v1alpha2` works. Both controllers watch `v1alpha1`, so
+they cannot reconcile a `Broker` or `MeshSync` then, although `/readyz`
+reports the manager ready: it only shows that the process is up. To run the
+controllers from your machine, install the CRDs without webhook conversion,
+as the Helm chart ships them, instead of `make install`:
+
+```bash
+make manifests
+kubectl apply -f config/crd/bases   # conversion strategy None
+make run
+```
+
+Conversion itself needs the in-cluster deployment. `make install` points the
+CRDs at the `meshery-webhook-service` Service in the `meshery` namespace, so
+the API server sends conversion requests there, not to a manager on your
+machine, even one started with `ENABLE_WEBHOOKS=true` and a certificate in
+`${TMPDIR:-/tmp}/k8s-webhook-server/serving-certs/`. Test conversion with
+`make deploy`, which also installs that Service and needs cert-manager for the
+certificate. The full contract is in
 [architecture.md](architecture.md#enable_webhooks).
 
 The manager image is multi-stage and distroless (`gcr.io/distroless/static:nonroot`,
