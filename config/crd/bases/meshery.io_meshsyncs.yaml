@@ -66,6 +66,36 @@ spec:
                 maximum: 10
                 minimum: 1
                 type: integer
+              tierConfig:
+                description: |-
+                  TierConfig configures tiered infrastructure discovery (meshery/meshsync#577).
+                  When omitted, MeshSync falls back to legacy watch-list discovery. Changes to
+                  this field are hot-reloaded by MeshSync without rolling its Deployment.
+                properties:
+                  disabledInfra:
+                    description: DisabledInfra explicitly disables Tier-3 infrastructure
+                      pipelines by name.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  enabledInfra:
+                    description: |-
+                      EnabledInfra explicitly enables Tier-3 infrastructure pipelines by name
+                      (e.g. "istio", "linkerd", "prometheus-operator", "grafana-operator").
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  mode:
+                    description: |-
+                      Mode selects the discovery strategy: "whitelist-blacklist" (legacy default)
+                      or "tiered" (tiered core + detected infrastructure pipelines).
+                    enum:
+                    - whitelist-blacklist
+                    - tiered
+                    type: string
+                type: object
               version:
                 description: |-
                   Version pins the MeshSync image tag. When empty the operator deploys the
@@ -251,6 +281,36 @@ spec:
                 maximum: 10
                 minimum: 1
                 type: integer
+              tierConfig:
+                description: |-
+                  TierConfig configures tiered infrastructure discovery (meshery/meshsync#577).
+                  When omitted, MeshSync falls back to legacy watch-list discovery. Changes to
+                  this field are hot-reloaded by MeshSync without rolling its Deployment.
+                properties:
+                  disabledInfra:
+                    description: DisabledInfra explicitly disables Tier-3 infrastructure
+                      pipelines by name.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  enabledInfra:
+                    description: |-
+                      EnabledInfra explicitly enables Tier-3 infrastructure pipelines by name
+                      (e.g. "istio", "linkerd", "prometheus-operator", "grafana-operator").
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  mode:
+                    description: |-
+                      Mode selects the discovery strategy: "whitelist-blacklist" (legacy default)
+                      or "tiered" (tiered core + detected infrastructure pipelines).
+                    enum:
+                    - whitelist-blacklist
+                    - tiered
+                    type: string
+                type: object
               version:
                 description: |-
                   Version pins the MeshSync image tag. When empty the operator deploys the
