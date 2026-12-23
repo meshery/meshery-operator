@@ -80,8 +80,10 @@ spec:
               tierConfig:
                 description: |-
                   TierConfig configures tiered infrastructure discovery (meshery/meshsync#577).
-                  When omitted, MeshSync falls back to legacy watch-list discovery. Changes to
-                  this field are hot-reloaded by MeshSync without rolling its Deployment.
+                  When omitted, MeshSync uses legacy watch-list discovery. Changes to
+                  spec.tierConfig do not roll the MeshSync Deployment; hot-reload and tiered
+                  discovery require a MeshSync release that supports spec.tierConfig (the
+                  current default pinned MeshSync release ignores this field).
                 properties:
                   disabledInfra:
                     description: DisabledInfra explicitly disables Tier-3 infrastructure
@@ -295,8 +297,10 @@ spec:
               tierConfig:
                 description: |-
                   TierConfig configures tiered infrastructure discovery (meshery/meshsync#577).
-                  When omitted, MeshSync falls back to legacy watch-list discovery. Changes to
-                  this field are hot-reloaded by MeshSync without rolling its Deployment.
+                  When omitted, MeshSync uses legacy watch-list discovery. Changes to
+                  spec.tierConfig do not roll the MeshSync Deployment; hot-reload and tiered
+                  discovery require a MeshSync release that supports spec.tierConfig (the
+                  current default pinned MeshSync release ignores this field).
                 properties:
                   disabledInfra:
                     description: DisabledInfra explicitly disables Tier-3 infrastructure

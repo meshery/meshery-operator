@@ -78,8 +78,10 @@ type MeshSyncSpec struct {
 	WatchList corev1.ConfigMap `json:"watch-list,omitempty" yaml:"watch-list,omitempty"`
 	Broker    MeshsyncBroker   `json:"broker,omitempty" yaml:"broker,omitempty"`
 	// TierConfig configures tiered infrastructure discovery (meshery/meshsync#577).
-	// When omitted, MeshSync falls back to legacy watch-list discovery. Changes to
-	// this field are hot-reloaded by MeshSync without rolling its Deployment.
+	// When omitted, MeshSync uses legacy watch-list discovery. Changes to
+	// spec.tierConfig do not roll the MeshSync Deployment; hot-reload and tiered
+	// discovery require a MeshSync release that supports spec.tierConfig (the
+	// current default pinned MeshSync release ignores this field).
 	// +optional
 	TierConfig *MeshsyncTierConfig `json:"tierConfig,omitempty" yaml:"tierConfig,omitempty"`
 	// Version pins the MeshSync image tag. When empty the operator deploys the
