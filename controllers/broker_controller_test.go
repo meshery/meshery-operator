@@ -38,7 +38,7 @@ import (
 	types "k8s.io/apimachinery/pkg/types"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -362,7 +362,7 @@ func (f *brokerCleanupFixture) reconciler(t *testing.T) *BrokerReconciler {
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1.StatefulSet{}, &v1.Deployment{}, &v1alpha1.Broker{}).WithObjects(f.objects...).Build()
-	return &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), Recorder: record.NewFakeRecorder(10)}
+	return &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), Recorder: events.NewFakeRecorder(10)}
 }
 
 func (f *brokerCleanupFixture) addMeshSync() *v1.Deployment {
@@ -562,7 +562,7 @@ func TestBrokerCleanupPreservationAndIdempotency(t *testing.T) {
 	if retryAfter, err := r.cleanupObsoleteBrokerResources(ctx, f.broker); err != nil || retryAfter != 0 {
 		t.Fatalf("repeat cleanup retry=%v, err=%v", retryAfter, err)
 	}
-	recorder := r.Recorder.(*record.FakeRecorder)
+	recorder := r.Recorder.(*events.FakeRecorder)
 	if got := len(recorder.Events); got != 2 {
 		t.Fatalf("cleanup events=%d, want exactly 2", got)
 	}
@@ -615,7 +615,7 @@ func TestBrokerCleanupDeleteFailures(t *testing.T) {
 			if !conflict && !apierrors.IsForbidden(err) {
 				t.Fatalf("permission error must be surfaced: %v", err)
 			}
-			if len(r.Recorder.(*record.FakeRecorder).Events) != 0 {
+			if len(r.Recorder.(*events.FakeRecorder).Events) != 0 {
 				t.Fatal("failed deletion must not emit a success event")
 			}
 		})
@@ -680,7 +680,7 @@ func TestBrokerCleanupRetryIntervals(t *testing.T) {
 			if err != nil || result.RequeueAfter != test.want {
 				t.Fatalf("retry=%v, err=%v; want %v", result.RequeueAfter, err, test.want)
 			}
-			if got := len(r.Recorder.(*record.FakeRecorder).Events); got != test.wantEvents {
+			if got := len(r.Recorder.(*events.FakeRecorder).Events); got != test.wantEvents {
 				t.Fatalf("events=%d, want %d", got, test.wantEvents)
 			}
 			if test.wantEvents == 0 {
@@ -846,7 +846,7 @@ func TestBrokerCleanupFailureRecovery(t *testing.T) {
 	if condition == nil || condition.Status != metav1.ConditionFalse {
 		t.Fatal("deletion failure must record a false Cleanup condition")
 	}
-	if len(r.Recorder.(*record.FakeRecorder).Events) != 0 {
+	if len(r.Recorder.(*events.FakeRecorder).Events) != 0 {
 		t.Fatal("failed deletion must not record success Events")
 	}
 	r.Client = original

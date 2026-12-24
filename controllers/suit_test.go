@@ -126,8 +126,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(clientSet).ToNot(BeNil())
 
 	brokerReconciler := &BrokerReconciler{
-		//nolint:staticcheck // SA1019: moving to the events API is a follow-up.
-		Recorder:   mgr.GetEventRecorderFor("meshery-operator-broker"),
+		Recorder:   mgr.GetEventRecorder("meshery-operator-broker"),
 		Client:     mgr.GetClient(),
 		KubeConfig: cfg,
 		Clientset:  clientSet,
