@@ -582,7 +582,7 @@ func (r *MeshSyncReconciler) reconcileMeshsync(ctx context.Context, baseResource
 	// Apply returns the accepted spec and status. The informer cache may
 	// still report a complete rollout for the previous spec.
 	workload, ok := desired.(*appsv1.Deployment)
-	return ok && workload.Spec.Replicas != nil && meshSyncDeploymentRolloutComplete(workload, *workload.Spec.Replicas), nil
+	return ok && workload.Spec.Replicas != nil && meshSyncDeploymentRolledOut(workload, *workload.Spec.Replicas), nil
 }
 
 // apply performs a Server-Side Apply of the MeshSync Deployment using a stable

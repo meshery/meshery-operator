@@ -129,11 +129,14 @@ endpoint while the Broker reports `Ready=False` with `RolloutInProgress`.
 MeshSync controller applies the same rule to its Deployment: `Ready=True` for
 the current generation needs the Deployment returned by Server-Side Apply to
 have observed its generation with every desired replica updated, ready and
-available, no pod left from an older revision, and none still terminating
-where the cluster reports `status.terminatingReplicas`. The health check runs
-first, so while fewer replicas than desired are ready, including after the old
-pod is gone in a rollout (the Deployment uses `maxSurge: 0`), MeshSync reports
-`Ready=False` with `HealthCheckFailed` and the ready count, and retries. When
+available, and no pod left from an older revision. A pod still terminating
+does not hold `Ready` back, since one on an unreachable node can stay
+Terminating after its replacement serves; the Broker cleanup still waits for
+`status.terminatingReplicas` to reach zero where the cluster reports it. The
+health check runs first, so while fewer replicas than desired are ready,
+including after the old pod is gone in a rollout (the Deployment uses
+`maxSurge: 0`), MeshSync reports `Ready=False` with `HealthCheckFailed` and the
+ready count, and retries. When
 the health check passes but the rollout is incomplete, as while the previous
 spec's pod is still the ready one, it reports `Ready=False` with
 `RolloutInProgress`.

@@ -53,6 +53,7 @@ func TestMeshSyncReadyTracksDeploymentRollout(t *testing.T) {
 		updated        int32
 		staleCache     bool
 		newPodStarting bool
+		terminating    int32
 		wantReady      bool
 	}{
 		{name: "stale Deployment generation", observed: 1, updated: 1},
@@ -60,6 +61,7 @@ func TestMeshSyncReadyTracksDeploymentRollout(t *testing.T) {
 		{name: "cache still reports the previous rollout complete", observed: 1, updated: 1, staleCache: true},
 		{name: "old pod gone, new pod not ready yet", observed: 2, updated: 1, newPodStarting: true},
 		{name: "rollout complete", observed: 2, updated: 1, wantReady: true},
+		{name: "old pod stuck terminating on an unreachable node", observed: 2, updated: 1, terminating: 1, wantReady: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
@@ -79,6 +81,9 @@ func TestMeshSyncReadyTracksDeploymentRollout(t *testing.T) {
 			cached.Generation = 2
 			cached.Status = appsv1.DeploymentStatus{
 				ObservedGeneration: tc.observed, Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1, UpdatedReplicas: tc.updated,
+			}
+			if tc.terminating > 0 {
+				cached.Status.TerminatingReplicas = &tc.terminating
 			}
 			if tc.newPodStarting {
 				cached.Status.ReadyReplicas, cached.Status.AvailableReplicas = 0, 0
