@@ -51,6 +51,28 @@ type MeshsyncBroker struct {
 	Native NativeMeshsyncBroker `json:"native,omitempty" yaml:"native,omitempty"`
 }
 
+// MeshsyncTierConfig configures tiered infrastructure discovery for MeshSync
+// (see meshery/meshsync#577). When omitted, MeshSync falls back to legacy
+// watch-list (whitelist/blacklist) discovery.
+type MeshsyncTierConfig struct {
+	// Mode selects the discovery strategy: "whitelist-blacklist" (legacy default)
+	// or "tiered" (tiered core + detected infrastructure pipelines).
+	// +kubebuilder:validation:Enum=whitelist-blacklist;tiered
+	// +optional
+	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
+
+	// EnabledInfra explicitly enables Tier-3 infrastructure pipelines by name
+	// (e.g. "istio", "linkerd", "prometheus-operator", "grafana-operator").
+	// +listType=set
+	// +optional
+	EnabledInfra []string `json:"enabledInfra,omitempty" yaml:"enabledInfra,omitempty"`
+
+	// DisabledInfra explicitly disables Tier-3 infrastructure pipelines by name.
+	// +listType=set
+	// +optional
+	DisabledInfra []string `json:"disabledInfra,omitempty" yaml:"disabledInfra,omitempty"`
+}
+
 // MeshSyncSpec defines the desired state of MeshSync
 type MeshSyncSpec struct {
 	WatchList corev1.ConfigMap `json:"watch-list,omitempty" yaml:"watch-list,omitempty"`
@@ -61,6 +83,13 @@ type MeshSyncSpec struct {
 	// An air-gapped installation points this at a private registry.
 	// +optional
 	Repository string `json:"repository,omitempty" yaml:"repository,omitempty"`
+	// TierConfig configures tiered infrastructure discovery (meshery/meshsync#577).
+	// When omitted, MeshSync uses legacy watch-list discovery. Changes to
+	// spec.tierConfig do not roll the MeshSync Deployment; hot-reload and tiered
+	// discovery require a MeshSync release that supports spec.tierConfig (the
+	// current default pinned MeshSync release ignores this field).
+	// +optional
+	TierConfig *MeshsyncTierConfig `json:"tierConfig,omitempty" yaml:"tierConfig,omitempty"`
 	// Version pins the MeshSync image tag. When empty the operator deploys the
 	// pinned default MeshSync release it ships with - never a moving channel
 	// tag, so the image a cluster runs cannot change under it on a pod restart.

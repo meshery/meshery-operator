@@ -17,7 +17,9 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	v1alpha2 "github.com/meshery/meshery-operator/api/v1alpha2"
@@ -28,6 +30,7 @@ import (
 const (
 	testNamespace        = "meshery"
 	testBrokerName       = "meshery-broker"
+	testMeshSyncName     = "meshery-meshsync"
 	testInternalEndpoint = "10.0.0.1:4222"
 	// whitelistKey is the WatchList ConfigMap key MeshSync reads its resource
 	// filter from.
@@ -75,7 +78,7 @@ func TestBrokerConversionRoundTrip(t *testing.T) {
 
 func TestMeshSyncConversionRoundTrip(t *testing.T) {
 	orig := &MeshSync{
-		ObjectMeta: metav1.ObjectMeta{Name: "meshery-meshsync", Namespace: testNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testNamespace},
 		Spec: MeshSyncSpec{
 			Repository: "myregistry.corp.internal/meshery/meshsync",
 			Size:       2,
@@ -106,5 +109,49 @@ func TestMeshSyncConversionRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(orig, back) {
 		t.Errorf("round-trip mismatch:\n orig=%+v\n back=%+v", orig, back)
+	}
+}
+
+func TestMeshSyncTierConfigConversionRoundTrip(t *testing.T) {
+	orig := &MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testNamespace},
+		Spec: MeshSyncSpec{
+			Size: 1,
+			TierConfig: &MeshsyncTierConfig{
+				Mode:          "tiered",
+				EnabledInfra:  []string{"istio", "prometheus-operator"},
+				DisabledInfra: []string{"linkerd"},
+			},
+		},
+	}
+
+	hub := &v1alpha2.MeshSync{}
+	if err := orig.ConvertTo(hub); err != nil {
+		t.Fatalf("ConvertTo: %v", err)
+	}
+	if hub.Spec.TierConfig == nil || hub.Spec.TierConfig.Mode != "tiered" ||
+		len(hub.Spec.TierConfig.EnabledInfra) != 2 || len(hub.Spec.TierConfig.DisabledInfra) != 1 {
+		t.Fatalf("hub TierConfig not populated correctly: %+v", hub.Spec.TierConfig)
+	}
+
+	back := &MeshSync{}
+	if err := back.ConvertFrom(hub); err != nil {
+		t.Fatalf("ConvertFrom: %v", err)
+	}
+	if !reflect.DeepEqual(orig, back) {
+		t.Errorf("round-trip mismatch:\n orig=%+v\n back=%+v", orig, back)
+	}
+
+	// Verify omitting TierConfig preserves backward-compatible JSON without tierConfig.
+	withoutTier := &MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testNamespace},
+		Spec:       MeshSyncSpec{Size: 1},
+	}
+	raw, err := json.Marshal(withoutTier)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(raw), "tierConfig") {
+		t.Errorf("expected nil TierConfig to be omitted from JSON, got: %s", raw)
 	}
 }

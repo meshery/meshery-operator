@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -850,5 +851,38 @@ func TestGetServerObjectCustomBrokerURL(t *testing.T) {
 
 	if !foundBrokerURL {
 		t.Errorf("BROKER_URL env var not found in container")
+	}
+}
+
+func TestGetServerObjectIgnoresTierConfig(t *testing.T) {
+	base := &mesheryv1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testObjName, Namespace: testObjName},
+		Spec: mesheryv1alpha1.MeshSyncSpec{
+			Size: 1,
+			Broker: mesheryv1alpha1.MeshsyncBroker{
+				Native: mesheryv1alpha1.NativeMeshsyncBroker{Name: "meshery-broker", Namespace: testObjName},
+			},
+		},
+		Status: mesheryv1alpha1.MeshSyncStatus{PublishingTo: "nats://10.0.0.1:4222"},
+	}
+
+	withTier := base.DeepCopy()
+	withTier.Spec.TierConfig = &mesheryv1alpha1.MeshsyncTierConfig{
+		Mode:          "tiered",
+		EnabledInfra:  []string{"istio", "prometheus-operator"},
+		DisabledInfra: []string{"linkerd"},
+	}
+
+	depWithout, ok := GetServerObject(base, "").(*appsv1.Deployment)
+	if !ok {
+		t.Fatal(errNotDeployment)
+	}
+	depWith, ok := GetServerObject(withTier, "").(*appsv1.Deployment)
+	if !ok {
+		t.Fatal(errNotDeployment)
+	}
+
+	if !reflect.DeepEqual(depWithout.Spec, depWith.Spec) {
+		t.Errorf("Deployment spec must not change when Spec.TierConfig changes:\n without=%+v\n with=%+v", depWithout.Spec, depWith.Spec)
 	}
 }
