@@ -60,6 +60,8 @@ const (
 	brokerLabelValue = "broker"
 )
 
+const statefulSetKind = "StatefulSet"
+
 func TestBrokerReadyTracksStatefulSetRollout(t *testing.T) {
 	const previousRevision, nextRevision = "previous", "next"
 	for _, tc := range []struct {
@@ -112,7 +114,7 @@ func TestBrokerReadyTracksStatefulSetRollout(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(broker, &v1.StatefulSet{}).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
 				Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
 					applied, ok := obj.(runtime.Unstructured)
-					if !ok || applied.GetObjectKind().GroupVersionKind().Kind != "StatefulSet" {
+					if !ok || applied.GetObjectKind().GroupVersionKind().Kind != statefulSetKind {
 						return nil
 					}
 					content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(appliedWorkload)
@@ -451,7 +453,7 @@ func TestIsLegacyBrokerChild(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			for _, kind := range []string{"StatefulSet", "Service"} {
+			for _, kind := range []string{statefulSetKind, "Service"} {
 				f := newBrokerCleanupFixture()
 				var o client.Object
 				for _, candidate := range f.objects {
@@ -642,7 +644,7 @@ func legacyBrokerTestLabels() map[string]string {
 func TestBrokerCleanupRetryIntervals(t *testing.T) {
 	markDeleting := func(f *brokerCleanupFixture, all bool) {
 		for _, o := range f.objects {
-			if isLegacyBrokerChild(f.broker, o) && (all || brokerChildKind(o) == "StatefulSet") {
+			if isLegacyBrokerChild(f.broker, o) && (all || brokerChildKind(o) == statefulSetKind) {
 				now := metav1.Now()
 				o.SetDeletionTimestamp(&now)
 				o.SetFinalizers([]string{"test.example/preserve-until-confirmed"})
