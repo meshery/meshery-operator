@@ -129,6 +129,10 @@ func effectiveVersion(repository, version string) string {
 	lastColon := strings.LastIndex(repo, ":")
 	if lastColon > lastSlash {
 		return utils.NormalizeImageTag(repo[lastColon+1:])
+	}
+	return defaultMeshSyncVersion
+}
+
 // resolveBrokerURL determines the target NATS endpoint URL for the MeshSync pod.
 // When a custom broker URL is configured on spec, that URL is used (preserving
 // any userinfo credentials required for container authentication). Otherwise,
@@ -143,21 +147,10 @@ func resolveBrokerURL(m *mesheryv1alpha1.MeshSync) string {
 	return ""
 }
 
-// resolveVersion is the single place spec.version becomes a concrete image tag.
-// An unset spec.version falls back to the pinned defaultMeshSyncVersion (never
-// a moving channel tag - WS-3 §4.3 #9/#28), and a v-prefixed semver is
-// normalised to the bare form the registry actually publishes. Everything
-// downstream - image tag, pull policy, probe selection - reads this one value,
-// so the default can never take a different code path from an explicit pin.
-func resolveVersion(version string) string {
-	if version == "" {
-		return defaultMeshSyncVersion
-	}
-	return defaultMeshSyncVersion
-}
-
 // resolveVersion delegates to effectiveVersion for backward compatibility and callers
-// that only supply an explicit version.
+// that only supply an explicit version. An unset spec.version falls back to the
+// pinned defaultMeshSyncVersion (never a moving channel tag - WS-3 §4.3 #9/#28),
+// and a v-prefixed semver is normalised to the bare form the registry publishes.
 func resolveVersion(version string) string {
 	return effectiveVersion("", version)
 }

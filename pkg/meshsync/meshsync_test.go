@@ -56,12 +56,7 @@ const (
 	tagSha            = "abc1234"
 	stableLatestImage = "meshery/meshsync:stable-latest"
 	customSyncImage   = "myregistry.corp.internal/custom-sync:1.0.4"
-	tagStableLatest  = "stable-latest"
-	tagEdgeLatest    = "edge-latest"
-	tagPinned        = "1.0.2"
-	tagPinnedV       = "v1.0.2"
-	tagSha           = "abc1234"
-	errNotDeployment = "GetServerObject did not return a *appsv1.Deployment"
+	errNotDeployment  = "GetServerObject did not return a *appsv1.Deployment"
 )
 
 func TestGetObjects(t *testing.T) {

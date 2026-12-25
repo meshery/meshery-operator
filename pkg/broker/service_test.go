@@ -335,7 +335,7 @@ func TestBrokerImageRepository(t *testing.T) {
 			name:       "custom repo with default chart version",
 			repository: customNats,
 			version:    "",
-			wantImage:  customNats + ":2.14.2-alpine",
+			wantImage:  customNats + ":2.15.4-alpine",
 			wantPolicy: corev1.PullIfNotPresent,
 		},
 		{
