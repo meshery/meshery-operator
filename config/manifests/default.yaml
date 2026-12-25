@@ -75,6 +75,28 @@ spec:
               (Field order is optimised for struct alignment; the JSON/CRD shape is
               unaffected.)
             properties:
+              reloader:
+                description: |-
+                  Reloader overrides the NATS config-reloader sidecar image repository and
+                  tag. When omitted the operator uses the pinned reloader image from its
+                  vendored chart.
+                properties:
+                  repository:
+                    description: |-
+                      Repository overrides the default NATS config-reloader image repository
+                      ("natsio/nats-server-config-reloader"). When combined with Version, the
+                      full image is "<repository>:<version>"; any embedded tag or digest in
+                      Repository is replaced by the explicit Version.
+                      An air-gapped installation points this at a private registry.
+                    type: string
+                  version:
+                    description: |-
+                      Version pins the NATS config-reloader image tag. When empty the operator
+                      uses the pinned version from its vendored chart. A leading "v" is
+                      stripped; a moving tag ("latest") is honoured if requested explicitly
+                      and sets the pull policy to Always.
+                    type: string
+                type: object
               repository:
                 description: |-
                   Repository overrides the default NATS image repository ("nats").
@@ -265,6 +287,28 @@ spec:
           spec:
             description: BrokerSpec defines the desired state of Broker.
             properties:
+              reloader:
+                description: |-
+                  Reloader overrides the NATS config-reloader sidecar image repository and
+                  tag. When omitted the operator uses the pinned reloader image from its
+                  vendored chart.
+                properties:
+                  repository:
+                    description: |-
+                      Repository overrides the default NATS config-reloader image repository
+                      ("natsio/nats-server-config-reloader"). When combined with Version, the
+                      full image is "<repository>:<version>"; any embedded tag or digest in
+                      Repository is replaced by the explicit Version.
+                      An air-gapped installation points this at a private registry.
+                    type: string
+                  version:
+                    description: |-
+                      Version pins the NATS config-reloader image tag. When empty the operator
+                      uses the pinned version from its vendored chart. A leading "v" is
+                      stripped; a moving tag ("latest") is honoured if requested explicitly
+                      and sets the pull policy to Always.
+                    type: string
+                type: object
               repository:
                 description: |-
                   Repository overrides the default NATS image repository ("nats").

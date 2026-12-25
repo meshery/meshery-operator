@@ -30,6 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
+const movingLatest = "latest"
+
 func TestApplyServiceSpec(t *testing.T) {
 	lb := corev1.ServiceTypeLoadBalancer
 	class := "internal"
@@ -304,7 +306,7 @@ func TestBrokerImagePinning(t *testing.T) {
 		// Registry convention: library/nats publishes no v-prefixed tags, so a
 		// v-prefixed pin is normalised rather than left to ImagePullBackOff.
 		{"v2.10.22", "nats:2.10.22", corev1.PullIfNotPresent},
-		{"latest", "nats:latest", corev1.PullAlways},
+		{movingLatest, "nats:latest", corev1.PullAlways},
 		{"edge-latest", "nats:edge-latest", corev1.PullAlways},
 	}
 	for _, tc := range cases {
@@ -355,7 +357,7 @@ func TestBrokerImageRepository(t *testing.T) {
 		{
 			name:       "custom repo with moving tag",
 			repository: customNats,
-			version:    "latest",
+			version:    movingLatest,
 			wantImage:  customNats + ":latest",
 			wantPolicy: corev1.PullAlways,
 		},
@@ -376,20 +378,115 @@ func TestBrokerImageRepository(t *testing.T) {
 	}
 }
 
+func TestBrokerReloaderImage(t *testing.T) {
+	const customReloader = "myregistry.corp.internal/nats-server-config-reloader"
+	defaultReloader := reloaderContainer(t, brokerFixture(1, corev1.ServiceTypeClusterIP))
+	defaultTag, ok := imageTag(defaultReloader.Image)
+	if !ok || defaultTag == "" {
+		t.Fatalf("chart default reloader image %q must include a pinned tag", defaultReloader.Image)
+	}
+	if utils.MovingTag(defaultTag) {
+		t.Fatalf("chart default reloader image %q must not use a moving tag", defaultReloader.Image)
+	}
+
+	cases := []struct {
+		name       string
+		reloader   mesheryv1alpha1.BrokerReloaderSpec
+		wantImage  string
+		wantPolicy corev1.PullPolicy
+	}{
+		{
+			name:       "default preserves vendored chart reloader image",
+			reloader:   mesheryv1alpha1.BrokerReloaderSpec{},
+			wantImage:  reloaderImageRepo + ":" + defaultTag,
+			wantPolicy: defaultReloader.ImagePullPolicy,
+		},
+		{
+			name:       "custom repo with default chart tag",
+			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader},
+			wantImage:  customReloader + ":" + defaultTag,
+			wantPolicy: corev1.PullIfNotPresent,
+		},
+		{
+			name:       "custom repo with explicit version",
+			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader, Version: "0.24.0"},
+			wantImage:  customReloader + ":0.24.0",
+			wantPolicy: corev1.PullIfNotPresent,
+		},
+		{
+			name:       "custom repo with port and v-prefixed version",
+			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: "registry.internal:5000/reloader", Version: "v0.25.0"},
+			wantImage:  "registry.internal:5000/reloader:0.25.0",
+			wantPolicy: corev1.PullIfNotPresent,
+		},
+		{
+			name:       "custom repo with digest and empty version",
+			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader + "@sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+			wantImage:  customReloader + "@sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+			wantPolicy: corev1.PullIfNotPresent,
+		},
+		{
+			name:       "version override only uses default reloader repo",
+			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Version: "0.24.0"},
+			wantImage:  reloaderImageRepo + ":0.24.0",
+			wantPolicy: corev1.PullIfNotPresent,
+		},
+		{
+			name:       "moving tag sets PullAlways",
+			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader, Version: movingLatest},
+			wantImage:  customReloader + ":latest",
+			wantPolicy: corev1.PullAlways,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := brokerFixture(1, corev1.ServiceTypeClusterIP)
+			m.Spec.Repository = "myregistry.corp.internal/nats"
+			m.Spec.Version = "2.14.2-alpine"
+			m.Spec.Reloader = tc.reloader
+			c := reloaderContainer(t, m)
+			if c.Image != tc.wantImage {
+				t.Errorf("reloader image = %q, want %q", c.Image, tc.wantImage)
+			}
+			if c.ImagePullPolicy != tc.wantPolicy {
+				t.Errorf("reloader imagePullPolicy = %q, want %q", c.ImagePullPolicy, tc.wantPolicy)
+			}
+			// Verify nats container stays isolated from reloader overrides.
+			nats := natsContainer(t, m)
+			if nats.Image != "myregistry.corp.internal/nats:2.14.2-alpine" {
+				t.Errorf("nats image = %q, want myregistry.corp.internal/nats:2.14.2-alpine", nats.Image)
+			}
+		})
+	}
+}
+
+// reloaderContainer builds the Broker's objects and returns the config-reloader
+// sidecar container from the rendered StatefulSet.
+func reloaderContainer(t *testing.T, m *mesheryv1alpha1.Broker) corev1.Container {
+	t.Helper()
+	return containerByName(t, m, reloaderName)
+}
+
 // natsContainer builds the Broker's objects and returns the NATS server
 // container from the rendered StatefulSet.
 func natsContainer(t *testing.T, m *mesheryv1alpha1.Broker) corev1.Container {
+	t.Helper()
+	return containerByName(t, m, natsName)
+}
+
+func containerByName(t *testing.T, m *mesheryv1alpha1.Broker, name string) corev1.Container {
 	t.Helper()
 	sts, _ := findStatefulSetAndClientService(GetObjects(m))
 	if sts == nil {
 		t.Fatalf("no StatefulSet named %q among chart objects", NATSServiceName)
 	}
 	for _, c := range sts.Spec.Template.Spec.Containers {
-		if c.Name == natsName {
+		if c.Name == name {
 			return c
 		}
 	}
-	t.Fatalf("no %q container in the rendered StatefulSet", natsName)
+	t.Fatalf("no %q container in the rendered StatefulSet", name)
 	return corev1.Container{}
 }
 

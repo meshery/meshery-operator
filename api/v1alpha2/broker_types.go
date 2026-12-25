@@ -21,6 +21,12 @@ import (
 
 // BrokerSpec defines the desired state of Broker.
 type BrokerSpec struct {
+	// Reloader overrides the NATS config-reloader sidecar image repository and
+	// tag. When omitted the operator uses the pinned reloader image from its
+	// vendored chart.
+	// +optional
+	Reloader BrokerReloaderSpec `json:"reloader,omitempty" yaml:"reloader,omitempty"`
+
 	// Repository overrides the default NATS image repository ("nats").
 	// When combined with Version, the full image is "<repository>:<version>";
 	// any embedded tag or digest in Repository is replaced by the explicit Version.
@@ -48,6 +54,24 @@ type BrokerSpec struct {
 	// +kubebuilder:validation:Maximum=10
 	// +kubebuilder:default=1
 	Size int32 `json:"size,omitempty" yaml:"size,omitempty"`
+}
+
+// BrokerReloaderSpec configures the NATS config-reloader sidecar image.
+type BrokerReloaderSpec struct {
+	// Repository overrides the default NATS config-reloader image repository
+	// ("natsio/nats-server-config-reloader"). When combined with Version, the
+	// full image is "<repository>:<version>"; any embedded tag or digest in
+	// Repository is replaced by the explicit Version.
+	// An air-gapped installation points this at a private registry.
+	// +optional
+	Repository string `json:"repository,omitempty" yaml:"repository,omitempty"`
+
+	// Version pins the NATS config-reloader image tag. When empty the operator
+	// uses the pinned version from its vendored chart. A leading "v" is
+	// stripped; a moving tag ("latest") is honoured if requested explicitly
+	// and sets the pull policy to Always.
+	// +optional
+	Version string `json:"version,omitempty" yaml:"version,omitempty"`
 }
 
 // BrokerServiceSpec configures the client-facing NATS Service.
