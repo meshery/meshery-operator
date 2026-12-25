@@ -885,3 +885,131 @@ var _ = Describe("Broker upgrade cleanup", func() {
 		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
 	})
 })
+
+var _ = Describe("WS-7 lifecycle transitions", func() {
+	It("publishes LoadBalancer external endpoint when ingress arrives asynchronously", func() {
+		ctx := context.Background()
+		namespace := fmt.Sprintf("lb-delayed-%d", GinkgoRandomSeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+
+		broker := &mesheryv1alpha1.Broker{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws7-lb-broker", Namespace: namespace},
+			Spec: mesheryv1alpha1.BrokerSpec{
+				Size:    1,
+				Service: mesheryv1alpha1.BrokerServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+			},
+		}
+		Expect(k8sClient.Create(ctx, broker)).To(Succeed())
+
+		natsKey := types.NamespacedName{Name: natsObjectName, Namespace: namespace}
+		brokerKey := types.NamespacedName{Name: broker.Name, Namespace: namespace}
+		one := int32(1)
+
+		By("driving StatefulSet readiness before LoadBalancer ingress is assigned")
+		Eventually(func() error {
+			sts := &appsv1.StatefulSet{}
+			if err := k8sClient.Get(ctx, natsKey, sts); err != nil {
+				return err
+			}
+			sts.Status.ObservedGeneration = sts.Generation
+			sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.UpdatedReplicas = one, one, one
+			sts.Status.CurrentRevision, sts.Status.UpdateRevision = "rev-1", "rev-1"
+			return k8sClient.Status().Update(ctx, sts)
+		}, 15*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.Broker{}
+			g.Expect(k8sClient.Get(ctx, brokerKey, current)).To(Succeed())
+			g.Expect(current.Status.Endpoint.Internal).ToNot(BeEmpty())
+			g.Expect(current.Status.Endpoint.External).To(BeEmpty(),
+				"external endpoint must stay empty while LoadBalancer ingress is pending")
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("assigning a LoadBalancer IP and verifying BrokerReconciler publishes it")
+		Eventually(func() error {
+			svc := &corev1.Service{}
+			if err := k8sClient.Get(ctx, natsKey, svc); err != nil {
+				return err
+			}
+			svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: "203.0.113.42"}}
+			return k8sClient.Status().Update(ctx, svc)
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.Broker{}
+			g.Expect(k8sClient.Get(ctx, brokerKey, current)).To(Succeed())
+			g.Expect(current.Status.Endpoint.External).To(Equal("203.0.113.42:4222"))
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		By("updating LoadBalancer ingress to a hostname and verifying endpoint propagation")
+		Eventually(func() error {
+			svc := &corev1.Service{}
+			if err := k8sClient.Get(ctx, natsKey, svc); err != nil {
+				return err
+			}
+			svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{Hostname: "lb.example.internal"}}
+			return k8sClient.Status().Update(ctx, svc)
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			current := &mesheryv1alpha1.Broker{}
+			g.Expect(k8sClient.Get(ctx, brokerKey, current)).To(Succeed())
+			g.Expect(current.Status.Endpoint.External).To(Equal("lb.example.internal:4222"))
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+	})
+
+	It("clears legacy finalizers and completes deletion for Broker and MeshSync", func() {
+		ctx := context.Background()
+		namespace := fmt.Sprintf("finalizer-delete-%d", GinkgoRandomSeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+
+		broker := &mesheryv1alpha1.Broker{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "ws7-del-broker",
+				Namespace:  namespace,
+				Finalizers: []string{brokerFinalizer},
+			},
+			Spec: mesheryv1alpha1.BrokerSpec{Size: 1},
+		}
+		Expect(k8sClient.Create(ctx, broker)).To(Succeed())
+
+		meshsync := &mesheryv1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "ws7-del-meshsync",
+				Namespace:  namespace,
+				Finalizers: []string{meshsyncFinalizer},
+			},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size:   1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{Native: mesheryv1alpha1.NativeMeshsyncBroker{Name: broker.Name, Namespace: namespace}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, meshsync)).To(Succeed())
+
+		brokerKey := types.NamespacedName{Name: broker.Name, Namespace: namespace}
+		meshsyncKey := types.NamespacedName{Name: meshsync.Name, Namespace: namespace}
+
+		Eventually(func(g Gomega) {
+			b := &mesheryv1alpha1.Broker{}
+			g.Expect(k8sClient.Get(ctx, brokerKey, b)).To(Succeed())
+			g.Expect(b.GetFinalizers()).ToNot(ContainElement(brokerFinalizer))
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: natsObjectName, Namespace: namespace}, &appsv1.StatefulSet{})).To(Succeed())
+
+			ms := &mesheryv1alpha1.MeshSync{}
+			g.Expect(k8sClient.Get(ctx, meshsyncKey, ms)).To(Succeed())
+			g.Expect(ms.GetFinalizers()).ToNot(ContainElement(meshsyncFinalizer))
+			g.Expect(k8sClient.Get(ctx, meshsyncKey, &appsv1.Deployment{})).To(Succeed())
+		}, 15*time.Second, 100*time.Millisecond).Should(Succeed())
+
+		// Envtest runs kube-apiserver without kube-controller-manager, so OwnerReference
+		// garbage collection of child objects does not run here; verify that CR deletion
+		// itself completes cleanly and does not wedge on finalizers.
+		Expect(k8sClient.Delete(ctx, meshsync)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, broker)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, meshsyncKey, &mesheryv1alpha1.MeshSync{}))).To(BeTrue())
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, brokerKey, &mesheryv1alpha1.Broker{}))).To(BeTrue())
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+	})
+})
