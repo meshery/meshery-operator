@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -58,6 +59,11 @@ const (
 	natsObjectName   = "meshery-nats"
 	appLabelKey      = "app"
 	brokerLabelValue = "broker"
+
+	testExternalSecretAPIVersion = "external-secrets.io/v1beta1"
+	testExternalSecretName       = "external-nats-auth"
+	testExternalToken            = "t-external"
+	testClientToken              = "t-client"
 )
 
 func TestBrokerReadyTracksStatefulSetRollout(t *testing.T) {
@@ -996,7 +1002,7 @@ func TestEnsureAuthSecretOwnership(t *testing.T) {
 		}
 		clientSecret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace},
-			Data:       map[string][]byte{authTokenKey: []byte("t-client")},
+			Data:       map[string][]byte{authTokenKey: []byte(testClientToken)},
 		}
 		routeSecret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.RouteAuthSecretName, Namespace: testMesheryNamespace},
@@ -1029,21 +1035,36 @@ func TestEnsureAuthSecretExternalOwnership(t *testing.T) {
 	ctx := context.Background()
 	isController := true
 	const otherUID = types.UID("other-controller-uid")
+	externalOwner := []metav1.OwnerReference{{
+		APIVersion: testExternalSecretAPIVersion,
+		Kind:       "ExternalSecret",
+		Name:       testExternalSecretName,
+		UID:        otherUID,
+		Controller: &isController,
+	}}
 
 	tests := []struct {
 		data        map[string][]byte
 		name        string
-		wantUpdates int
+		wantPending bool
+		wantToken   string
+		wantOther   string
 	}{
 		{
-			name:        "valid token skips update and retains external controller",
-			data:        map[string][]byte{authTokenKey: []byte("t-external")},
-			wantUpdates: 0,
+			name:      "valid external token is left untouched",
+			data:      map[string][]byte{authTokenKey: []byte(testExternalToken)},
+			wantToken: testExternalToken,
 		},
 		{
-			name:        "empty token repairs credential without re-owning",
+			name:        "empty external token is left for its owner",
 			data:        map[string][]byte{authTokenKey: {}},
-			wantUpdates: 1,
+			wantPending: true,
+		},
+		{
+			name:        "external secret without a token key is left for its owner",
+			data:        map[string][]byte{testOtherValue: []byte("x")},
+			wantPending: true,
+			wantOther:   "x",
 		},
 	}
 
@@ -1054,33 +1075,40 @@ func TestEnsureAuthSecretExternalOwnership(t *testing.T) {
 			}}
 			existing := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      brokerpackage.AuthSecretName,
-					Namespace: testMesheryNamespace,
-					OwnerReferences: []metav1.OwnerReference{{
-						APIVersion: "external-secrets.io/v1beta1",
-						Kind:       "ExternalSecret",
-						Name:       "external-nats-auth",
-						UID:        otherUID,
-						Controller: &isController,
-					}},
+					Name:            brokerpackage.AuthSecretName,
+					Namespace:       testMesheryNamespace,
+					OwnerReferences: externalOwner,
 				},
 				Data: tc.data,
 			}
-			updateCount := 0
+			secretUpdates, brokerUpdates := 0, 0
 			base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, existing).Build()
 			c := interceptor.NewClient(base, interceptor.Funcs{
 				Update: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-					updateCount++
+					switch obj.(type) {
+					case *corev1.Secret:
+						secretUpdates++
+					case *v1alpha1.Broker:
+						brokerUpdates++
+					}
 					return client.Update(ctx, obj, opts...)
 				},
 			})
 			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-			if err := r.ensureAuthSecret(ctx, broker); err != nil {
+			err := r.ensureAuthSecret(ctx, broker)
+			if tc.wantPending {
+				if !errors.Is(err, errExternalAuthSecretPending) {
+					t.Fatalf("ensureAuthSecret error = %v, want errExternalAuthSecretPending", err)
+				}
+			} else if err != nil {
 				t.Fatalf("ensureAuthSecret: %v", err)
 			}
-			if updateCount != tc.wantUpdates {
-				t.Errorf("updateCount = %d, want %d", updateCount, tc.wantUpdates)
+			if secretUpdates != 0 {
+				t.Errorf("external Secret was updated %d times, want 0", secretUpdates)
+			}
+			if brokerUpdates != 1 {
+				t.Errorf("Broker annotation updates = %d, want 1", brokerUpdates)
 			}
 
 			secret := &corev1.Secret{}
@@ -1088,17 +1116,345 @@ func TestEnsureAuthSecretExternalOwnership(t *testing.T) {
 			if err := c.Get(ctx, key, secret); err != nil {
 				t.Fatalf("get %s: %v", brokerpackage.AuthSecretName, err)
 			}
-			if len(secret.Data[authTokenKey]) == 0 {
-				t.Errorf("expected non-empty token on Secret")
+			if got := string(secret.Data[authTokenKey]); got != tc.wantToken {
+				t.Errorf("token = %q, want %q", got, tc.wantToken)
+			}
+			if tc.wantOther != "" && string(secret.Data[testOtherValue]) != tc.wantOther {
+				t.Errorf("other key = %q, want %q", secret.Data[testOtherValue], tc.wantOther)
 			}
 			if metav1.IsControlledBy(secret, broker) {
-				t.Errorf("Secret must not be re-owned by Broker when already controlled by another controller")
+				t.Errorf("Secret must not be re-owned by Broker when controlled by another controller")
 			}
 			ctrlRef := metav1.GetControllerOf(secret)
 			if ctrlRef == nil || ctrlRef.UID != otherUID {
 				t.Errorf("controller OwnerReference = %+v, want UID %q", ctrlRef, otherUID)
 			}
+
+			updatedBroker := &v1alpha1.Broker{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(broker), updatedBroker); err != nil {
+				t.Fatalf("get Broker: %v", err)
+			}
+			if got, want := updatedBroker.Annotations[brokerExternalAuthSecretsAnnotation], brokerpackage.AuthSecretName; got != want {
+				t.Errorf("Broker annotation %s = %q, want %q", brokerExternalAuthSecretsAnnotation, got, want)
+			}
 		})
+	}
+}
+
+func TestEnsureAuthSecretExternallyManagedLifecycle(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	isController := true
+	const otherUID = types.UID("external-secret-controller")
+	externalOwner := []metav1.OwnerReference{{
+		APIVersion: testExternalSecretAPIVersion,
+		Kind:       "ExternalSecret",
+		Name:       testExternalSecretName,
+		UID:        otherUID,
+		Controller: &isController,
+	}}
+
+	broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
+		Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+	}}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            brokerpackage.AuthSecretName,
+			Namespace:       testMesheryNamespace,
+			OwnerReferences: externalOwner,
+		},
+		Data: map[string][]byte{authTokenKey: []byte(testExternalToken)},
+	}
+	secretWrites, brokerUpdates := 0, 0
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, secret).Build()
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			switch obj.(type) {
+			case *corev1.Secret:
+				secretWrites++
+			case *v1alpha1.Broker:
+				brokerUpdates++
+			}
+			return client.Update(ctx, obj, opts...)
+		},
+		Create: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.Secret); ok {
+				secretWrites++
+			}
+			return client.Create(ctx, obj, opts...)
+		},
+	})
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+	key := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace}
+
+	// The first reconcile sees a Secret controlled by another controller and
+	// records its name on the Broker.
+	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		t.Fatalf("first ensureAuthSecret: %v", err)
+	}
+
+	// While the Secret is missing, the operator must not create a token of its own.
+	if err := base.Delete(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureAuthSecret(ctx, broker); !errors.Is(err, errExternalAuthSecretPending) {
+		t.Fatalf("ensureAuthSecret with missing external Secret = %v, want errExternalAuthSecretPending", err)
+	}
+	if err := base.Get(ctx, key, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("missing external Secret was recreated: %v", err)
+	}
+
+	// Reconcile must not apply workloads that would change the running NATS
+	// pod while its credential is absent.
+	current := &v1alpha1.Broker{}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(broker), current); err != nil {
+		t.Fatal(err)
+	}
+	applied := 0
+	patchClient := interceptor.NewClient(base, interceptor.Funcs{
+		Patch: func(ctx context.Context, client client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if patch.Type() == types.ApplyPatchType {
+				applied++
+			}
+			return client.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	pr := &BrokerReconciler{Client: patchClient, Scheme: scheme, Log: logr.Discard()}
+	if _, err := pr.reconcileBroker(ctx, current); !errors.Is(err, errExternalAuthSecretPending) {
+		t.Fatalf("reconcileBroker with missing external Secret = %v, want errExternalAuthSecretPending", err)
+	}
+	if applied != 0 {
+		t.Errorf("reconcileBroker applied %d objects while the external credential was missing, want 0", applied)
+	}
+
+	// Its owner restores the Secret; the Broker resumes and leaves it untouched.
+	restored := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            brokerpackage.AuthSecretName,
+			Namespace:       testMesheryNamespace,
+			OwnerReferences: externalOwner,
+		},
+		Data: map[string][]byte{authTokenKey: []byte("t-restored")},
+	}
+	if err := base.Create(ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureAuthSecret(ctx, current); err != nil {
+		t.Fatalf("ensureAuthSecret after restore: %v", err)
+	}
+	if secretWrites != 0 {
+		t.Errorf("operator wrote an externally managed Secret %d times, want 0", secretWrites)
+	}
+	if brokerUpdates != 1 {
+		t.Errorf("Broker annotation updates = %d, want 1", brokerUpdates)
+	}
+}
+
+func TestEnsureAuthSecretConcurrentExternalCreate(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	isController := true
+	const otherUID = types.UID("concurrent-external-controller")
+	externalOwner := []metav1.OwnerReference{{
+		APIVersion: testExternalSecretAPIVersion,
+		Kind:       "ExternalSecret",
+		Name:       testExternalSecretName,
+		UID:        otherUID,
+		Controller: &isController,
+	}}
+
+	tests := []struct {
+		name        string
+		token       []byte
+		wantPending bool
+	}{
+		{name: "valid token is recorded and left untouched", token: []byte(testExternalToken)},
+		{name: "empty token is recorded and waits for its owner", token: []byte{}, wantPending: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
+				Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+			}}
+			external := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            brokerpackage.AuthSecretName,
+					Namespace:       testMesheryNamespace,
+					OwnerReferences: externalOwner,
+				},
+				Data: map[string][]byte{authTokenKey: tc.token},
+			}
+			base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, external).Build()
+			getCalls, secretWrites := 0, 0
+			c := interceptor.NewClient(base, interceptor.Funcs{
+				Get: func(ctx context.Context, client client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*corev1.Secret); ok {
+						getCalls++
+						if getCalls == 1 {
+							// The first lookup misses the Secret that appears
+							// before the Create below.
+							return apierrors.NewNotFound(corev1.Resource("secrets"), key.Name)
+						}
+					}
+					return client.Get(ctx, key, obj, opts...)
+				},
+				Create: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*corev1.Secret); ok {
+						return apierrors.NewAlreadyExists(corev1.Resource("secrets"), obj.GetName())
+					}
+					return client.Create(ctx, obj, opts...)
+				},
+				Update: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, ok := obj.(*corev1.Secret); ok {
+						secretWrites++
+					}
+					return client.Update(ctx, obj, opts...)
+				},
+			})
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+			err := r.ensureAuthSecret(ctx, broker)
+			if tc.wantPending {
+				if !errors.Is(err, errExternalAuthSecretPending) {
+					t.Fatalf("ensureAuthSecret error = %v, want errExternalAuthSecretPending", err)
+				}
+			} else if err != nil {
+				t.Fatalf("ensureAuthSecret: %v", err)
+			}
+			if secretWrites != 0 {
+				t.Errorf("external Secret was updated %d times, want 0", secretWrites)
+			}
+			stored := &corev1.Secret{}
+			if err := base.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace}, stored); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(stored.Data[authTokenKey]); got != string(tc.token) {
+				t.Errorf("token = %q, want %q", got, tc.token)
+			}
+			if metav1.IsControlledBy(stored, broker) {
+				t.Errorf("Secret must not be re-owned by Broker when controlled by another controller")
+			}
+			updatedBroker := &v1alpha1.Broker{}
+			if err := base.Get(ctx, client.ObjectKeyFromObject(broker), updatedBroker); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := updatedBroker.Annotations[brokerExternalAuthSecretsAnnotation], brokerpackage.AuthSecretName; got != want {
+				t.Errorf("Broker annotation %s = %q, want %q", brokerExternalAuthSecretsAnnotation, got, want)
+			}
+		})
+	}
+}
+
+func TestEnsureAuthSecretExternallyManagedRouteSecret(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	isController := true
+	const otherUID = types.UID("external-route-controller")
+
+	broker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID},
+		Spec:       v1alpha1.BrokerSpec{Size: 3},
+	}
+	clientSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace},
+		Data:       map[string][]byte{authTokenKey: []byte(testClientToken)},
+	}
+	routeSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      brokerpackage.RouteAuthSecretName,
+			Namespace: testMesheryNamespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: testExternalSecretAPIVersion,
+				Kind:       "ExternalSecret",
+				Name:       "external-nats-route-auth",
+				UID:        otherUID,
+				Controller: &isController,
+			}},
+		},
+		Data: map[string][]byte{authTokenKey: {}},
+	}
+	routeUpdates := 0
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, clientSecret, routeSecret).Build()
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if secret, ok := obj.(*corev1.Secret); ok && secret.Name == brokerpackage.RouteAuthSecretName {
+				routeUpdates++
+			}
+			return client.Update(ctx, obj, opts...)
+		},
+	})
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	if err := r.ensureAuthSecret(ctx, broker); !errors.Is(err, errExternalAuthSecretPending) {
+		t.Fatalf("ensureAuthSecret error = %v, want errExternalAuthSecretPending for the route Secret", err)
+	}
+	if routeUpdates != 0 {
+		t.Errorf("external route Secret was updated %d times, want 0", routeUpdates)
+	}
+	storedRoute := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Name: brokerpackage.RouteAuthSecretName, Namespace: testMesheryNamespace}, storedRoute); err != nil {
+		t.Fatal(err)
+	}
+	if len(storedRoute.Data[authTokenKey]) != 0 {
+		t.Errorf("operator wrote a token into the external route Secret")
+	}
+	if metav1.IsControlledBy(storedRoute, broker) {
+		t.Errorf("route Secret must not be re-owned by Broker")
+	}
+	updatedBroker := &v1alpha1.Broker{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(broker), updatedBroker); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := updatedBroker.Annotations[brokerExternalAuthSecretsAnnotation], brokerpackage.RouteAuthSecretName; got != want {
+		t.Errorf("Broker annotation %s = %q, want %q", brokerExternalAuthSecretsAnnotation, got, want)
+	}
+}
+
+func TestPerformReconciliationWaitsForExternallyManagedAuthSecret(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	broker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        testBrokerName,
+			Namespace:   testMesheryNamespace,
+			UID:         testBrokerUID,
+			Annotations: map[string]string{brokerExternalAuthSecretsAnnotation: brokerpackage.AuthSecretName},
+		},
+		Spec: v1alpha1.BrokerSpec{Size: 1},
+	}
+	applied := 0
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(broker).WithObjects(broker).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(ctx context.Context, client client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if patch.Type() == types.ApplyPatchType {
+				applied++
+				return nil
+			}
+			return client.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	result, err := r.performReconciliation(ctx, logr.Discard(), broker.DeepCopy())
+	if err != nil {
+		t.Fatalf("performReconciliation: %v", err)
+	}
+	if result.RequeueAfter != externalAuthSecretRetryInterval {
+		t.Errorf("RequeueAfter = %v, want %v", result.RequeueAfter, externalAuthSecretRetryInterval)
+	}
+	if applied != 0 {
+		t.Errorf("performReconciliation applied %d objects while the external credential was missing, want 0", applied)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("missing external Secret was recreated: %v", err)
+	}
+	stored := &v1alpha1.Broker{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(broker), stored); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(stored.Status.Conditions, "Ready")
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "WaitingForAuthSecret" {
+		t.Errorf("Ready condition = %+v, want False/WaitingForAuthSecret", condition)
 	}
 }
 
@@ -1110,7 +1466,7 @@ func TestEnsureBrokerRouteSecret(t *testing.T) {
 	}}
 	clientKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: broker.Namespace}
 	routeKey := types.NamespacedName{Name: brokerpackage.RouteAuthSecretName, Namespace: broker.Namespace}
-	const clientToken = "t-client"
+	const clientToken = testClientToken
 	clientSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: clientKey.Name, Namespace: clientKey.Namespace},
 		Data:       map[string][]byte{authTokenKey: []byte(clientToken)},

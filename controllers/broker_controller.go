@@ -18,6 +18,10 @@ package controllers
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -60,7 +64,19 @@ const (
 	// broker-owned objects. It must not change across releases, or the API
 	// server would treat previously-applied fields as orphaned.
 	brokerFieldManager = "meshery-operator-broker"
+	// brokerExternalAuthSecretsAnnotation records credential Secrets that
+	// another controller manages, as a comma-separated list of Secret names.
+	// The Broker remembers them so a Secret that is temporarily missing or
+	// has no token is left for its owner to restore instead of being replaced
+	// by an operator-generated token.
+	brokerExternalAuthSecretsAnnotation = "broker.meshery.io/external-auth-secrets"
+	externalAuthSecretRetryInterval     = 5 * time.Second
 )
+
+// errExternalAuthSecretPending signals that an externally managed credential
+// Secret is missing or has no token yet. Reconciliation waits for its owner to
+// restore it instead of writing a token of its own.
+var errExternalAuthSecretPending = errors.New("waiting for externally managed credential Secret")
 
 // +kubebuilder:rbac:groups=meshery.io,resources=brokers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=meshery.io,resources=brokers/status,verbs=get;update;patch
@@ -161,6 +177,13 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 
 	rolloutComplete, err := r.reconcileBroker(ctx, baseResource)
 	if err != nil {
+		if errors.Is(err, errExternalAuthSecretPending) {
+			log.Info("Waiting for an externally managed credential Secret", "error", err.Error())
+			if condErr := r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "WaitingForAuthSecret", err.Error()); condErr != nil {
+				log.Error(condErr, "Failed to update broker Ready condition")
+			}
+			return ctrl.Result{RequeueAfter: externalAuthSecretRetryInterval}, nil
+		}
 		log.Error(err, "Broker reconciliation failed")
 		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "ReconciliationFailed", err.Error())
 		return ctrl.Result{}, err
@@ -417,6 +440,11 @@ func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *m
 // keys, and ensures pre-existing unowned Secrets are controlled by the Broker so
 // the Owns(&corev1.Secret{}) watch can self-heal them. The NATS container
 // references the key through a non-optional selector.
+//
+// Secrets controlled by another controller, such as one created by
+// ExternalSecrets, are never written. Once seen, their names are recorded on the
+// Broker so that a temporary disappearance or an empty token is left for the
+// owner to restore rather than replaced with a generated token.
 func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, name string) error {
 	key := types.NamespacedName{Name: name, Namespace: baseResource.Namespace}
 	existing := &corev1.Secret{}
@@ -426,6 +454,9 @@ func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource 
 	}
 	if !kubeerror.IsNotFound(err) {
 		return ErrGetBroker(err)
+	}
+	if isAuthSecretExternallyManaged(baseResource, name) {
+		return externalAuthSecretPendingError(name)
 	}
 
 	token, err := brokerpackage.GenerateToken()
@@ -439,7 +470,12 @@ func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource 
 	}
 	if err := r.Create(ctx, secret); err != nil {
 		if kubeerror.IsAlreadyExists(err) {
-			return nil
+			// Created at the same moment elsewhere: inspect the existing Secret
+			// so an externally managed one is recorded and left untouched.
+			if getErr := r.Get(ctx, key, existing); getErr != nil {
+				return ErrGetBroker(getErr)
+			}
+			return r.reconcileExistingBrokerSecret(ctx, baseResource, existing)
 		}
 		return ErrCreateBroker(err)
 	}
@@ -448,8 +484,20 @@ func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource 
 
 // reconcileExistingBrokerSecret repairs an empty or missing token key and
 // attaches the Broker as controller owner when the Secret has no existing
-// controller OwnerReference.
+// controller OwnerReference. A Secret that is controlled by another controller,
+// or that was previously recorded as externally managed, is left untouched.
 func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, existing *corev1.Secret) error {
+	if !v1.IsControlledBy(existing, baseResource) &&
+		(v1.GetControllerOf(existing) != nil || isAuthSecretExternallyManaged(baseResource, existing.Name)) {
+		if err := r.recordExternalAuthSecret(ctx, baseResource, existing.Name); err != nil {
+			return err
+		}
+		if len(existing.Data["token"]) == 0 {
+			return externalAuthSecretPendingError(existing.Name)
+		}
+		return nil
+	}
+
 	needsUpdate := false
 	if len(existing.Data["token"]) == 0 {
 		token, err := brokerpackage.GenerateToken()
@@ -472,6 +520,67 @@ func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, ba
 		if err := r.Update(ctx, existing); err != nil {
 			return ErrUpdateResource(err)
 		}
+	}
+	return nil
+}
+
+// externalAuthSecretPendingError reports that a credential Secret another
+// controller manages is missing a token. It wraps errExternalAuthSecretPending
+// so performReconciliation requeues without treating the wait as a failure.
+func externalAuthSecretPendingError(name string) error {
+	return fmt.Errorf("%w %q", errExternalAuthSecretPending, name)
+}
+
+// externalAuthSecretNames returns the sorted credential Secret names recorded
+// as managed by another controller.
+func externalAuthSecretNames(baseResource *mesheryv1alpha1.Broker) []string {
+	raw := baseResource.Annotations[brokerExternalAuthSecretsAnnotation]
+	if raw == "" {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	names := make([]string, 0, 2)
+	for _, name := range strings.Split(raw, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// isAuthSecretExternallyManaged reports whether the Broker has already seen
+// this credential Secret controlled by another controller.
+func isAuthSecretExternallyManaged(baseResource *mesheryv1alpha1.Broker, name string) bool {
+	for _, recorded := range externalAuthSecretNames(baseResource) {
+		if recorded == name {
+			return true
+		}
+	}
+	return false
+}
+
+// recordExternalAuthSecret records on the Broker that a credential Secret is
+// managed by another controller. The annotation is written before returning so
+// a later reconcile still remembers the ownership when the Secret is missing.
+func (r *BrokerReconciler) recordExternalAuthSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, name string) error {
+	if isAuthSecretExternallyManaged(baseResource, name) {
+		return nil
+	}
+	names := append(externalAuthSecretNames(baseResource), name)
+	sort.Strings(names)
+	if baseResource.Annotations == nil {
+		baseResource.Annotations = map[string]string{}
+	}
+	baseResource.Annotations[brokerExternalAuthSecretsAnnotation] = strings.Join(names, ",")
+	if err := r.Update(ctx, baseResource); err != nil {
+		return ErrUpdateResource(err)
 	}
 	return nil
 }
