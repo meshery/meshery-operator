@@ -49,7 +49,7 @@ type NativeMeshsyncBroker struct {
 // MeshsyncBroker configures the NATS broker connection for MeshSync. Either
 // Native or Custom.URL may be set, not both.
 //
-// +kubebuilder:validation:XValidation:rule="!((has(self.custom) && has(self.custom.url) && self.custom.url != ”) && (has(self.native) && ((has(self.native.name) && self.native.name != ”) || (has(self.native.namespace) && self.native.namespace != ”))))",message="spec.broker.native and spec.broker.custom.url are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!((has(self.custom) && has(self.custom.url) && size(self.custom.url) > 0) && (has(self.native) && ((has(self.native.name) && size(self.native.name) > 0) || (has(self.native.namespace) && size(self.native.namespace) > 0))))",message="spec.broker.native and spec.broker.custom.url are mutually exclusive"
 type MeshsyncBroker struct {
 	Custom CustomMeshsyncBroker `json:"custom,omitempty" yaml:"custom,omitempty"`
 	Native NativeMeshsyncBroker `json:"native,omitempty" yaml:"native,omitempty"`
