@@ -17,10 +17,14 @@ limitations under the License.
 package broker
 
 import (
+	"context"
 	"testing"
 
+	mesheryv1alpha1 "github.com/meshery/meshery-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 // TestDeriveEndpoint exercises the pure, non-blocking endpoint derivation across
@@ -112,6 +116,39 @@ func TestDeriveEndpoint(t *testing.T) {
 			}
 			if pending != tc.wantPending {
 				t.Errorf("pending = %v, want %v", pending, tc.wantPending)
+			}
+		})
+	}
+}
+
+func TestGetEndpointNilGuard(t *testing.T) {
+	fakeClient := fake.NewClientBuilder().Build()
+	cases := []struct {
+		client client.Client
+		broker *mesheryv1alpha1.Broker
+		name   string
+	}{
+		{
+			name:   "both broker and client nil",
+			broker: nil,
+			client: nil,
+		},
+		{
+			name:   "nil broker with non-nil client",
+			broker: nil,
+			client: fakeClient,
+		},
+		{
+			name:   "non-nil broker with nil client",
+			broker: &mesheryv1alpha1.Broker{},
+			client: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := GetEndpoint(context.Background(), tc.broker, tc.client, ""); err == nil {
+				t.Fatalf("GetEndpoint(%v, %v) = nil, want error", tc.broker, tc.client)
 			}
 		})
 	}
