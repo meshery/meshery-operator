@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
 // fixtureVersion is the operator release the testdata chart tree currently
@@ -1714,6 +1716,89 @@ func TestMakeDeployAndBundleRunKustomizeEditFromConfigManager(t *testing.T) {
 					t.Errorf("kustomize calls = %q, want %q\nmake output:\n%s", calls, want, out)
 				}
 			})
+		}
+	}
+}
+
+// multiPlatformStep returns the named step of multi-platform.yml's build job.
+func multiPlatformStep(t *testing.T, name string) (run string, with map[string]any) {
+	t.Helper()
+	body, err := os.ReadFile("../.github/workflows/multi-platform.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				With map[string]any `json:"with"`
+				Name string         `json:"name"`
+				Run  string         `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(body, &workflow); err != nil {
+		t.Fatalf("parsing multi-platform.yml: %v", err)
+	}
+	for _, step := range workflow.Jobs["docker-build"].Steps {
+		if step.Name == name {
+			return step.Run, step.With
+		}
+	}
+	t.Fatalf("multi-platform.yml has no step named %q", name)
+	return "", nil
+}
+
+// TestMultiPlatformReleaseValues runs the "Identify Release Values" script from
+// multi-platform.yml. A tag build must take its version from the tag that
+// triggered it: with v1.1.0 already released, v1.0.8 used to be pushed as 1.1.0.
+// The git stand-in reports v1.1.0 as the newest tag.
+func TestMultiPlatformReleaseValues(t *testing.T) {
+	script, _ := multiPlatformStep(t, "Identify Release Values")
+	bin := t.TempDir()
+	stub := "#!/bin/sh\nprintf '0000000\\trefs/tags/v1.1.0\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, ref string
+		want      []string
+	}{
+		{
+			name: "tag older than the newest release", ref: "refs/tags/v1.0.8",
+			want: []string{"GIT_STRIPPED_VERSION=1.0.8", "GIT_VERSION=v1.0.8", "RELEASE_CHANNEL=stable"},
+		},
+		{name: "master push", ref: "refs/heads/master", want: []string{"RELEASE_CHANNEL=edge"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			envFile := filepath.Join(t.TempDir(), "env")
+			cmd := exec.Command("bash", "-eo", "pipefail", "-c", script)
+			cmd.Env = []string{
+				"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"GITHUB_REF=" + tc.ref, "GITHUB_ENV=" + envFile,
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("step failed: %v\n%s", err, out)
+			}
+			body, err := os.ReadFile(envFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Split(strings.TrimSpace(string(body)), "\n")
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("step wrote %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestMultiPlatformTagsNameTheCheckout keeps the {{sha}} image tag on the commit
+// that is built. A manual release run checks out the requested tag, so the
+// metadata and build steps must both read the checkout, not the triggering ref.
+func TestMultiPlatformTagsNameTheCheckout(t *testing.T) {
+	for step, want := range map[string]string{"Docker Meta": "git", "Build and Push": "."} {
+		if _, with := multiPlatformStep(t, step); with["context"] != want {
+			t.Errorf("%s: context = %v, want %q", step, with["context"], want)
 		}
 	}
 }

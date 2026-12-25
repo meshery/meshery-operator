@@ -171,6 +171,14 @@ chosen to be independent of what the stamp happens to touch; the exact file list
 and refresh command are in
 [`hack/testdata/meshery/README.md`](../hack/testdata/meshery/README.md).
 
+## Image build workflow
+
+`hack/sync_downstream_test.go` also reads `.github/workflows/multi-platform.yml`.
+It runs the "Identify Release Values" script for a tag and for a master push, and
+asserts that a tag build takes its version from the tag that triggered it. It
+also asserts that the metadata and build steps both use the checked-out commit.
+It builds and pushes nothing.
+
 ## Makefile tool targets
 
 `hack/sync_downstream_test.go` also runs two tool targets, and the two
