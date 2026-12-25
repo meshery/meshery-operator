@@ -40,12 +40,29 @@ func assertMeshkitError(t *testing.T, err error, wantCode, wantDetail string) {
 	}
 }
 
+func assertNilDetail(t *testing.T, err error) {
+	t.Helper()
+	meshkitErr, ok := meshkiterrors.Is(err)
+	if !ok {
+		t.Fatalf("expected *meshkiterrors.Error, got %T", err)
+	}
+	if len(meshkitErr.LongDescription) != 1 || meshkitErr.LongDescription[0] != "" {
+		t.Errorf("expected LongDescription [\"\"], got %v", meshkitErr.LongDescription)
+	}
+}
+
 func TestErrGettingBrokerResource(t *testing.T) {
 	assertMeshkitError(t, ErrGettingBrokerResource(errors.New("boom")), ErrGettingBrokerResourceCode, "boom")
+	nilErr := ErrGettingBrokerResource(nil)
+	assertMeshkitError(t, nilErr, ErrGettingBrokerResourceCode, "")
+	assertNilDetail(t, nilErr)
 }
 
 func TestErrGettingBrokerEndpoint(t *testing.T) {
 	assertMeshkitError(t, ErrGettingBrokerEndpoint(errors.New("boom")), ErrGettingBrokerEndpointCode, "boom")
+	nilErr := ErrGettingBrokerEndpoint(nil)
+	assertMeshkitError(t, nilErr, ErrGettingBrokerEndpointCode, "")
+	assertNilDetail(t, nilErr)
 }
 
 func TestErrBrokerReplicasNotReady(t *testing.T) {

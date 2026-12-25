@@ -40,12 +40,29 @@ func assertMeshkitError(t *testing.T, err error, wantCode, wantDetail string) {
 	}
 }
 
+func assertNilDetail(t *testing.T, err error) {
+	t.Helper()
+	meshkitErr, ok := meshkiterrors.Is(err)
+	if !ok {
+		t.Fatalf("expected *meshkiterrors.Error, got %T", err)
+	}
+	if len(meshkitErr.LongDescription) != 1 || meshkitErr.LongDescription[0] != "" {
+		t.Errorf("expected LongDescription [\"\"], got %v", meshkitErr.LongDescription)
+	}
+}
+
 func TestErrGettingMeshsyncResource(t *testing.T) {
 	assertMeshkitError(t, ErrGettingMeshsyncResource(errors.New("boom")), ErrGettingMeshsyncResourceCode, "boom")
+	nilErr := ErrGettingMeshsyncResource(nil)
+	assertMeshkitError(t, nilErr, ErrGettingMeshsyncResourceCode, "")
+	assertNilDetail(t, nilErr)
 }
 
 func TestErrGettingMeshsyncEndpoint(t *testing.T) {
 	assertMeshkitError(t, ErrGettingMeshsyncEndpoint(errors.New("boom")), ErrGettingMeshsyncEndpointCode, "boom")
+	nilErr := ErrGettingMeshsyncEndpoint(nil)
+	assertMeshkitError(t, nilErr, ErrGettingMeshsyncEndpointCode, "")
+	assertNilDetail(t, nilErr)
 }
 
 func TestErrMeshsyncReplicasNotReady(t *testing.T) {

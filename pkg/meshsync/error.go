@@ -19,6 +19,7 @@ package meshsync
 import (
 	"fmt"
 
+	"github.com/meshery/meshery-operator/pkg/utils"
 	meshkiterrors "github.com/meshery/meshkit/errors"
 )
 
@@ -39,7 +40,7 @@ const (
 func ErrGettingMeshsyncResource(err error) error {
 	return meshkiterrors.New(ErrGettingMeshsyncResourceCode, meshkiterrors.Alert,
 		[]string{"Unable to get a MeshSync-owned resource"},
-		[]string{err.Error()},
+		[]string{utils.ErrorString(err)},
 		[]string{"The MeshSync Deployment lookup failed"},
 		[]string{"Check the operator RBAC and confirm the Deployment exists in the MeshSync namespace"})
 }
@@ -48,7 +49,7 @@ func ErrGettingMeshsyncResource(err error) error {
 func ErrGettingMeshsyncEndpoint(err error) error {
 	return meshkiterrors.New(ErrGettingMeshsyncEndpointCode, meshkiterrors.Alert,
 		[]string{"Unable to get the MeshSync broker endpoint"},
-		[]string{err.Error()},
+		[]string{utils.ErrorString(err)},
 		[]string{"The broker referenced by the MeshSync spec has no resolvable endpoint"},
 		[]string{"Verify the native broker CR or the custom broker URL configured in the MeshSync spec"})
 }
