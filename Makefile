@@ -138,7 +138,7 @@ crds: manifests kustomize ## Render distributable CRD bundles into dist/ (plain 
 
 # Pinned NATS Helm chart version. Bump deliberately; `make nats-manifests` then
 # regenerates the vendored manifests and the drift gate keeps them in sync.
-NATS_CHART_VERSION ?= 2.14.2
+NATS_CHART_VERSION ?= 2.15.4
 
 .PHONY: nats-manifests
 nats-manifests: ## Re-render the vendored NATS server manifests from the official chart. Requires the helm CLI (a build/dev tool only - NOT a runtime/go.mod dependency); the operator embeds and SSA-applies the rendered output.
