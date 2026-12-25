@@ -77,6 +77,12 @@ type MeshsyncTierConfig struct {
 type MeshSyncSpec struct {
 	WatchList corev1.ConfigMap `json:"watch-list,omitempty" yaml:"watch-list,omitempty"`
 	Broker    MeshsyncBroker   `json:"broker,omitempty" yaml:"broker,omitempty"`
+	// Repository overrides the default image repository ("meshery/meshsync").
+	// When combined with Version, the full image is "<repository>:<version>";
+	// any embedded tag or digest in Repository is replaced by the explicit Version.
+	// An air-gapped installation points this at a private registry.
+	// +optional
+	Repository string `json:"repository,omitempty" yaml:"repository,omitempty"`
 	// TierConfig configures tiered infrastructure discovery (meshery/meshsync#577).
 	// When omitted, MeshSync uses legacy watch-list discovery. Changes to
 	// spec.tierConfig do not roll the MeshSync Deployment; hot-reload and tiered
