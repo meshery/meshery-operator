@@ -1,12 +1,15 @@
 package v1alpha1
 
 import (
+	"sync"
+
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 )
 
 var (
 	ParameterCodec runtime.ParameterCodec
+	codecMu        sync.RWMutex
 )
 
 type CoreInterface interface {
@@ -16,14 +19,31 @@ type CoreInterface interface {
 }
 
 type CoreClient struct {
-	restClient rest.Interface
+	restClient     rest.Interface
+	parameterCodec runtime.ParameterCodec
 }
 
 func New(c rest.Interface, codec runtime.ParameterCodec) *CoreClient {
-	ParameterCodec = codec
-	return &CoreClient{
-		restClient: c,
+	if codec != nil {
+		codecMu.Lock()
+		if ParameterCodec == nil {
+			ParameterCodec = codec
+		}
+		codecMu.Unlock()
 	}
+	return &CoreClient{
+		restClient:     c,
+		parameterCodec: codec,
+	}
+}
+
+func resolveParameterCodec(codec runtime.ParameterCodec) runtime.ParameterCodec {
+	if codec != nil {
+		return codec
+	}
+	codecMu.RLock()
+	defer codecMu.RUnlock()
+	return ParameterCodec
 }
 
 func (c *CoreClient) Brokers(namespace string) BrokerInterface {
