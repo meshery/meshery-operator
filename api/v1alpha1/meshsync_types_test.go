@@ -66,10 +66,6 @@ var _ = Describe("The test case for the meshsync CRDs", func() {
 					Custom: CustomMeshsyncBroker{
 						URL: URL,
 					},
-					Native: NativeMeshsyncBroker{
-						Namespace: defaultNamespace,
-						Name:      defaultNamespace,
-					},
 				},
 				WatchList: corev1.ConfigMap{
 					TypeMeta: metav1.TypeMeta{
@@ -502,4 +498,60 @@ func randomValidCustomBrokerURL(rng *rand.Rand) string {
 	}
 
 	return scheme + userinfo + endpoint
+}
+
+func TestMeshSyncCRDMetadataAndCEL(t *testing.T) {
+	const (
+		meshSyncCRDFile = "meshery.io_meshsyncs.yaml"
+		specField       = "spec"
+		brokerField     = "broker"
+	)
+	paths := []string{
+		filepath.Join("..", "..", "config/crd/bases", meshSyncCRDFile),
+		filepath.Join("..", "..", "bundle/manifests", meshSyncCRDFile),
+	}
+	wantCols := map[string]string{
+		"Size":         ".spec.size",
+		"Version":      ".spec.version",
+		"PublishingTo": ".status.publishing-to",
+		"Age":          ".metadata.creationTimestamp",
+	}
+
+	for _, crdPath := range paths {
+		raw, err := os.ReadFile(crdPath) //nolint:gosec // G304: crdPath iterates over fixed repository manifest paths
+		if err != nil {
+			t.Fatalf("read %s: %v", crdPath, err)
+		}
+		var crd apiextensionsv1.CustomResourceDefinition
+		if err := yaml.Unmarshal(raw, &crd); err != nil {
+			t.Fatalf("unmarshal %s: %v", crdPath, err)
+		}
+
+		if len(crd.Spec.Names.ShortNames) != 1 || crd.Spec.Names.ShortNames[0] != "ms" {
+			t.Errorf("%s: shortNames = %v, want [ms]", crdPath, crd.Spec.Names.ShortNames)
+		}
+		if len(crd.Spec.Names.Categories) != 1 || crd.Spec.Names.Categories[0] != testNamespace {
+			t.Errorf("%s: categories = %v, want [%s]", crdPath, crd.Spec.Names.Categories, testNamespace)
+		}
+		if len(crd.Spec.Versions) != 2 {
+			t.Fatalf("%s: expected 2 versions, got %d", crdPath, len(crd.Spec.Versions))
+		}
+
+		for _, ver := range crd.Spec.Versions {
+			gotCols := make(map[string]string, len(ver.AdditionalPrinterColumns))
+			for _, col := range ver.AdditionalPrinterColumns {
+				gotCols[col.Name] = col.JSONPath
+			}
+			for name, wantPath := range wantCols {
+				if gotCols[name] != wantPath {
+					t.Errorf("%s %s: column %q JSONPath = %q, want %q", crdPath, ver.Name, name, gotCols[name], wantPath)
+				}
+			}
+
+			brokerSchema := ver.Schema.OpenAPIV3Schema.Properties[specField].Properties[brokerField]
+			if len(brokerSchema.XValidations) == 0 {
+				t.Errorf("%s %s: expected x-kubernetes-validations on spec.broker", crdPath, ver.Name)
+			}
+		}
+	}
 }

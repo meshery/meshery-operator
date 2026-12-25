@@ -19,13 +19,30 @@ spec:
       - v1
   group: meshery.io
   names:
+    categories:
+    - meshery
     kind: MeshSync
     listKind: MeshSyncList
     plural: meshsyncs
+    shortNames:
+    - ms
     singular: meshsync
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.size
+      name: Size
+      type: integer
+    - jsonPath: .spec.version
+      name: Version
+      type: string
+    - jsonPath: .status.publishing-to
+      name: PublishingTo
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: MeshSync is the Schema for the meshsyncs API
@@ -51,6 +68,9 @@ spec:
             description: MeshSyncSpec defines the desired state of MeshSync
             properties:
               broker:
+                description: |-
+                  MeshsyncBroker configures the NATS broker connection for MeshSync. Either
+                  Native or Custom.URL may be set, not both.
                 properties:
                   custom:
                     description: CustomMeshsyncBroker specifies a custom or external
@@ -72,6 +92,13 @@ spec:
                         type: string
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - message: spec.broker.native and spec.broker.custom.url are mutually
+                    exclusive
+                  rule: '!((has(self.custom) && has(self.custom.url) && self.custom.url
+                    != '''') && (has(self.native) && ((has(self.native.name) && self.native.name
+                    != '''') || (has(self.native.namespace) && self.native.namespace
+                    != ''''))))'
               size:
                 format: int32
                 maximum: 10
@@ -242,7 +269,20 @@ spec:
     storage: false
     subresources:
       status: {}
-  - name: v1alpha2
+  - additionalPrinterColumns:
+    - jsonPath: .spec.size
+      name: Size
+      type: integer
+    - jsonPath: .spec.version
+      name: Version
+      type: string
+    - jsonPath: .status.publishing-to
+      name: PublishingTo
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha2
     schema:
       openAPIV3Schema:
         description: MeshSync is the Schema for the meshsyncs API
@@ -268,6 +308,9 @@ spec:
             description: MeshSyncSpec defines the desired state of MeshSync
             properties:
               broker:
+                description: |-
+                  MeshsyncBroker configures the NATS broker connection for MeshSync. Either
+                  Native or Custom.URL may be set, not both.
                 properties:
                   custom:
                     description: CustomMeshsyncBroker specifies a custom or external
@@ -289,6 +332,13 @@ spec:
                         type: string
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - message: spec.broker.native and spec.broker.custom.url are mutually
+                    exclusive
+                  rule: '!((has(self.custom) && has(self.custom.url) && self.custom.url
+                    != '''') && (has(self.native) && ((has(self.native.name) && self.native.name
+                    != '''') || (has(self.native.namespace) && self.native.namespace
+                    != ''''))))'
               size:
                 format: int32
                 maximum: 10
