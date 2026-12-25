@@ -39,9 +39,10 @@ type BrokerSpec struct {
 	// Version pins the NATS server image tag. When empty the operator uses the
 	// pinned NATS version from its vendored chart - never a moving channel tag.
 	// Use the bare tag the registry publishes ("2.14.2-alpine"); a leading "v"
-	// is stripped for you, because library/nats publishes no v-prefixed image
-	// tags. A moving tag ("latest") is honoured if you ask for one explicitly,
-	// and is then pulled on every restart.
+	// is stripped when the remainder parses as semver, because library/nats
+	// publishes no v-prefixed image tags (non-semver tags like "vcustom" are
+	// kept as-is). A moving tag ("latest") is honoured if you ask for one
+	// explicitly, and is then pulled on every restart.
 	// +optional
 	Version string `json:"version,omitempty" yaml:"version,omitempty"`
 
@@ -70,8 +71,9 @@ type BrokerReloaderSpec struct {
 
 	// Version pins the NATS config-reloader image tag. When empty the operator
 	// uses the pinned version from its vendored chart. A leading "v" is
-	// stripped; a moving tag ("latest") is honoured if requested explicitly
-	// and sets the pull policy to Always.
+	// stripped when the remainder parses as semver (non-semver tags like
+	// "vcustom" are kept as-is); a moving tag ("latest") is honoured if
+	// requested explicitly and sets the pull policy to Always.
 	// +optional
 	Version string `json:"version,omitempty" yaml:"version,omitempty"`
 }
