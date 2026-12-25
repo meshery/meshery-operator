@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 )
@@ -105,6 +106,7 @@ func loadBalancerHost(svc *corev1.Service) string {
 // apiServerHostOnly extracts the bare host from the API server URL, used as the
 // node address for NodePort Services (clusters without a cloud LoadBalancer).
 func apiServerHostOnly(apiServerURL string) string {
+	apiServerURL = strings.TrimSpace(apiServerURL)
 	if apiServerURL == "" {
 		return ""
 	}
