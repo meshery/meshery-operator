@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -839,8 +840,8 @@ func TestMeshSyncFailuresAreReportedOnReady(t *testing.T) {
 		m := newMeshSync()
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.MeshSync{}).WithObjects(m).Build()
 		c := interceptor.NewClient(base, interceptor.Funcs{
-			Patch: func(_ context.Context, _ client.WithWatch, o client.Object, _ client.Patch, _ ...client.PatchOption) error {
-				return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, o.GetName(), nil)
+			Apply: func(_ context.Context, _ client.WithWatch, _ runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, m.Name, nil)
 			},
 		})
 		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
@@ -874,11 +875,10 @@ func TestMeshSyncReconcileAppliesServiceAccount(t *testing.T) {
 			m := &v1alpha1.MeshSync{ObjectMeta: metav1.ObjectMeta{Name: testSyncName, Namespace: testMesheryNamespace, UID: "meshsync-identity-uid"}}
 			var applied *appsv1.Deployment
 			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(m).Build(), interceptor.Funcs{
-				Patch: func(_ context.Context, _ client.WithWatch, o client.Object, _ client.Patch, _ ...client.PatchOption) error {
-					if d, ok := o.(*appsv1.Deployment); ok {
-						applied = d.DeepCopy()
-					}
-					return nil
+				Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+					var err error
+					applied, err = deploymentFromApply(obj)
+					return err
 				},
 			})
 			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), ServiceAccountName: configured}
@@ -1358,11 +1358,10 @@ func TestMeshSyncTierConfigDoesNotRollDeployment(t *testing.T) {
 		t.Helper()
 		var applied *appsv1.Deployment
 		c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(m).Build(), interceptor.Funcs{
-			Patch: func(_ context.Context, _ client.WithWatch, o client.Object, _ client.Patch, _ ...client.PatchOption) error {
-				if d, ok := o.(*appsv1.Deployment); ok {
-					applied = d.DeepCopy()
-				}
-				return nil
+			Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				var err error
+				applied, err = deploymentFromApply(obj)
+				return err
 			},
 		})
 		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
@@ -1393,4 +1392,14 @@ func TestMeshSyncTierConfigDoesNotRollDeployment(t *testing.T) {
 	if !reflect.DeepEqual(depBefore.Spec, depAfter.Spec) {
 		t.Errorf("Deployment spec changed on TierConfig update (would trigger unnecessary rollout):\n before=%+v\n after=%+v", depBefore.Spec, depAfter.Spec)
 	}
+}
+
+// deploymentFromApply decodes the Deployment sent to Client.Apply.
+func deploymentFromApply(obj runtime.ApplyConfiguration) (*appsv1.Deployment, error) {
+	u, ok := obj.(runtime.Unstructured)
+	if !ok {
+		return nil, fmt.Errorf("unexpected apply configuration %T", obj)
+	}
+	deployment := &appsv1.Deployment{}
+	return deployment, runtime.DefaultUnstructuredConverter.FromUnstructured(u.UnstructuredContent(), deployment)
 }

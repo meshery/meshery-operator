@@ -38,7 +38,6 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
@@ -477,14 +476,7 @@ func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, ba
 }
 
 // apply performs a Server-Side Apply of a single owned object using a stable
-// field manager. The object's GroupVersionKind must be populated for SSA, so it
-// is resolved from the scheme.
+// field manager.
 func (r *BrokerReconciler) apply(ctx context.Context, obj client.Object) error {
-	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
-	if err != nil {
-		return err
-	}
-	obj.GetObjectKind().SetGroupVersionKind(gvk)
-	//nolint:staticcheck // SA1019: moving to Client.Apply is a follow-up.
-	return r.Patch(ctx, obj, client.Apply, client.FieldOwner(brokerFieldManager), client.ForceOwnership)
+	return serverSideApply(ctx, r.Client, r.Scheme, obj, brokerFieldManager)
 }
