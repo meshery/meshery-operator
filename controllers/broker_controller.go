@@ -153,11 +153,6 @@ func (r *BrokerReconciler) removeFinalizer(ctx context.Context, log logr.Logger,
 
 // performReconciliation performs the main broker reconciliation logic
 func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) (ctrl.Result, error) {
-	// Set initial status to processing
-	if err := r.updateStatusCondition(ctx, baseResource, "Processing", v1.ConditionTrue, "Reconciling", "Reconciling broker"); err != nil {
-		log.Error(err, "Failed to update broker status to Processing")
-	}
-
 	rolloutComplete, err := r.reconcileBroker(ctx, baseResource)
 	if err != nil {
 		log.Error(err, "Broker reconciliation failed")
@@ -313,6 +308,7 @@ func (r *BrokerReconciler) patchBrokerStatus(ctx context.Context, log logr.Logge
 func (r *BrokerReconciler) updateStatusCondition(ctx context.Context, broker *mesheryv1alpha1.Broker, conditionType string, status v1.ConditionStatus, reason, message string) error {
 	log := r.Log.WithValues("broker", broker.Name, "namespace", broker.Namespace)
 
+	meta.RemoveStatusCondition(&broker.Status.Conditions, legacyProcessingCondition)
 	meta.SetStatusCondition(&broker.Status.Conditions, v1.Condition{
 		Type:               conditionType,
 		Status:             status,
