@@ -693,6 +693,8 @@ cleanup() {
 }
 
 debug_output() {
+  echo "=== Nodes (runtime & kernel versions) ==="
+  kubectl get nodes -o wide 2>&1 || true
   echo "=== Pods in $OPERATOR_NAMESPACE namespace ==="
   kubectl get pods -n "$OPERATOR_NAMESPACE" || true
   echo "=== Deployment status ==="
@@ -701,6 +703,9 @@ debug_output() {
   kubectl get replicaset -n "$OPERATOR_NAMESPACE" || true
   echo "=== Pod describe ==="
   kubectl describe pods -n "$OPERATOR_NAMESPACE" || true
+  echo "=== Broker effective seccomp & container termination state ==="
+  kubectl get pod meshery-nats-0 -n "$OPERATOR_NAMESPACE" \
+    -o jsonpath='{range .spec}{"podSecurityContext="}{.securityContext}{"\n"}{end}{range .spec.containers[*]}{"container="}{.name}{" securityContext="}{.securityContext}{"\n"}{end}{range .status.containerStatuses[*]}{"status="}{.name}{" restarts="}{.restartCount}{" state="}{.state}{" lastState="}{.lastState}{"\n"}{end}' 2>&1 || true
   echo "=== Operator logs ==="
   kubectl logs deployment/meshery-operator -n "$OPERATOR_NAMESPACE" --tail=100 || true
 
