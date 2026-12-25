@@ -63,8 +63,8 @@ func TestServerSideApply(t *testing.T) {
 	if got, want := sent.GroupVersionKind(), appsv1.SchemeGroupVersion.WithKind(statefulSetKind); got != want {
 		t.Errorf("applied GroupVersionKind = %v, want %v", got, want)
 	}
-	if sent.GetName() != obj.Name || sent.GetNamespace() != obj.Namespace {
-		t.Errorf("applied object = %s/%s, want %s/%s", sent.GetNamespace(), sent.GetName(), obj.Namespace, obj.Name)
+	if sent.GetName() != "apply-target" || sent.GetNamespace() != "apply-namespace" {
+		t.Errorf("applied object = %s/%s, want apply-namespace/apply-target", sent.GetNamespace(), sent.GetName())
 	}
 	if options.FieldManager != manager {
 		t.Errorf("field manager = %q, want %q", options.FieldManager, manager)
