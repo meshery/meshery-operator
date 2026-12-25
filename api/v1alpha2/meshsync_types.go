@@ -46,6 +46,10 @@ type NativeMeshsyncBroker struct {
 	Namespace string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 }
 
+// MeshsyncBroker configures the NATS broker connection for MeshSync. Either
+// Native or Custom.URL may be set, not both.
+//
+// +kubebuilder:validation:XValidation:rule="!((has(self.custom) && has(self.custom.url) && size(self.custom.url) > 0) && (has(self.native) && ((has(self.native.name) && size(self.native.name) > 0) || (has(self.native.namespace) && size(self.native.namespace) > 0))))",message="spec.broker.native and spec.broker.custom.url are mutually exclusive"
 type MeshsyncBroker struct {
 	Custom CustomMeshsyncBroker `json:"custom,omitempty" yaml:"custom,omitempty"`
 	Native NativeMeshsyncBroker `json:"native,omitempty" yaml:"native,omitempty"`
@@ -115,6 +119,11 @@ type MeshSyncStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:storageversion
+// +kubebuilder:resource:shortName=ms,categories=meshery
+// +kubebuilder:printcolumn:name="Size",type=integer,JSONPath=`.spec.size`
+// +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.spec.version`
+// +kubebuilder:printcolumn:name="PublishingTo",type=string,JSONPath=`.status.publishing-to`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type MeshSync struct {
 	metav1.TypeMeta   `json:",inline" yaml:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty" yaml:"metadata,omitempty"`
