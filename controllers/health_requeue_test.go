@@ -189,3 +189,70 @@ func TestHealthCheckRequeueContract(t *testing.T) {
 		assertReconcileContract(t, res, err, 0, true)
 	})
 }
+
+func TestDeletionRemovesLegacyFinalizer(t *testing.T) {
+	scheme := healthTestScheme(t)
+	ctx := context.Background()
+
+	t.Run("BrokerReconciler strips legacy finalizer when DeletionTimestamp is set", func(t *testing.T) {
+		b := &mesheryv1alpha1.Broker{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       testBrokerName,
+				Namespace:  testMesheryNamespace,
+				Finalizers: []string{brokerFinalizer},
+			},
+			Spec: mesheryv1alpha1.BrokerSpec{Size: 1},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.Broker{}).WithObjects(b).Build()
+		if err := c.Delete(ctx, b); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		// Verify fake client retained the object with DeletionTimestamp set due to finalizer.
+		pending := &mesheryv1alpha1.Broker{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(b), pending); err != nil || pending.DeletionTimestamp.IsZero() {
+			t.Fatalf("expected Broker pending deletion with finalizer, err=%v", err)
+		}
+
+		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)})
+		assertReconcileContract(t, res, err, 0, false)
+
+		err = c.Get(ctx, client.ObjectKeyFromObject(b), &mesheryv1alpha1.Broker{})
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("expected Broker to be deleted after finalizer removal, got err=%v", err)
+		}
+	})
+
+	t.Run("MeshSyncReconciler strips legacy finalizer when DeletionTimestamp is set", func(t *testing.T) {
+		m := &mesheryv1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       testMeshSyncName,
+				Namespace:  testMesheryNamespace,
+				Finalizers: []string{meshsyncFinalizer},
+			},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Custom: mesheryv1alpha1.CustomMeshsyncBroker{URL: testNatsURL},
+				},
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.MeshSync{}).WithObjects(m).Build()
+		if err := c.Delete(ctx, m); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		pending := &mesheryv1alpha1.MeshSync{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(m), pending); err != nil || pending.DeletionTimestamp.IsZero() {
+			t.Fatalf("expected MeshSync pending deletion with finalizer, err=%v", err)
+		}
+
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+		assertReconcileContract(t, res, err, 0, false)
+
+		err = c.Get(ctx, client.ObjectKeyFromObject(m), &mesheryv1alpha1.MeshSync{})
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("expected MeshSync to be deleted after finalizer removal, got err=%v", err)
+		}
+	})
+}

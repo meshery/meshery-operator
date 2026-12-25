@@ -1016,37 +1016,5 @@ var _ = Describe("WS-7 lifecycle transitions", func() {
 			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, meshsyncKey, &mesheryv1alpha1.MeshSync{}))).To(BeTrue())
 			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, brokerKey, &mesheryv1alpha1.Broker{}))).To(BeTrue())
 		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
-
-		By("deleting a second pair of CRs immediately while legacy finalizers are still present")
-		preDeleteBroker := &mesheryv1alpha1.Broker{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:       "ws7-predelete-broker",
-				Namespace:  namespace,
-				Finalizers: []string{brokerFinalizer},
-			},
-			Spec: mesheryv1alpha1.BrokerSpec{Size: 1},
-		}
-		preDeleteMeshSync := &mesheryv1alpha1.MeshSync{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:       "ws7-predelete-meshsync",
-				Namespace:  namespace,
-				Finalizers: []string{meshsyncFinalizer},
-			},
-			Spec: mesheryv1alpha1.MeshSyncSpec{
-				Size:   1,
-				Broker: mesheryv1alpha1.MeshsyncBroker{Native: mesheryv1alpha1.NativeMeshsyncBroker{Name: preDeleteBroker.Name, Namespace: namespace}},
-			},
-		}
-		Expect(k8sClient.Create(ctx, preDeleteBroker)).To(Succeed())
-		Expect(k8sClient.Create(ctx, preDeleteMeshSync)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, preDeleteMeshSync)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, preDeleteBroker)).To(Succeed())
-
-		preDeleteBrokerKey := types.NamespacedName{Name: preDeleteBroker.Name, Namespace: namespace}
-		preDeleteMeshSyncKey := types.NamespacedName{Name: preDeleteMeshSync.Name, Namespace: namespace}
-		Eventually(func(g Gomega) {
-			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, preDeleteMeshSyncKey, &mesheryv1alpha1.MeshSync{}))).To(BeTrue())
-			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, preDeleteBrokerKey, &mesheryv1alpha1.Broker{}))).To(BeTrue())
-		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 	})
 })
