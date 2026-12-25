@@ -380,60 +380,67 @@ func TestBrokerImageRepository(t *testing.T) {
 
 func TestBrokerReloaderImage(t *testing.T) {
 	const customReloader = "myregistry.corp.internal/nats-server-config-reloader"
-	defaultReloader := reloaderContainer(t, brokerFixture(1, corev1.ServiceTypeClusterIP))
-	defaultTag, ok := imageTag(defaultReloader.Image)
+	rawTemplateSts, _ := findStatefulSetAndClientService(natsTemplate)
+	var rawReloader corev1.Container
+	for _, c := range rawTemplateSts.Spec.Template.Spec.Containers {
+		if c.Name == reloaderName {
+			rawReloader = c
+			break
+		}
+	}
+	defaultTag, ok := imageTag(rawReloader.Image)
 	if !ok || defaultTag == "" {
-		t.Fatalf("chart default reloader image %q must include a pinned tag", defaultReloader.Image)
+		t.Fatalf("chart default reloader image %q must include a pinned tag", rawReloader.Image)
 	}
 	if utils.MovingTag(defaultTag) {
-		t.Fatalf("chart default reloader image %q must not use a moving tag", defaultReloader.Image)
+		t.Fatalf("chart default reloader image %q must not use a moving tag", rawReloader.Image)
 	}
 
 	cases := []struct {
 		name       string
-		reloader   mesheryv1alpha1.BrokerReloaderSpec
+		reloader   *mesheryv1alpha1.BrokerReloaderSpec
 		wantImage  string
 		wantPolicy corev1.PullPolicy
 	}{
 		{
 			name:       "default preserves vendored chart reloader image",
-			reloader:   mesheryv1alpha1.BrokerReloaderSpec{},
+			reloader:   nil,
 			wantImage:  reloaderImageRepo + ":" + defaultTag,
-			wantPolicy: defaultReloader.ImagePullPolicy,
+			wantPolicy: rawReloader.ImagePullPolicy,
 		},
 		{
 			name:       "custom repo with default chart tag",
-			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader},
+			reloader:   &mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader},
 			wantImage:  customReloader + ":" + defaultTag,
 			wantPolicy: corev1.PullIfNotPresent,
 		},
 		{
 			name:       "custom repo with explicit version",
-			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader, Version: "0.24.0"},
+			reloader:   &mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader, Version: "0.24.0"},
 			wantImage:  customReloader + ":0.24.0",
 			wantPolicy: corev1.PullIfNotPresent,
 		},
 		{
 			name:       "custom repo with port and v-prefixed version",
-			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: "registry.internal:5000/reloader", Version: "v0.25.0"},
+			reloader:   &mesheryv1alpha1.BrokerReloaderSpec{Repository: "registry.internal:5000/reloader", Version: "v0.25.0"},
 			wantImage:  "registry.internal:5000/reloader:0.25.0",
 			wantPolicy: corev1.PullIfNotPresent,
 		},
 		{
 			name:       "custom repo with digest and empty version",
-			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader + "@sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+			reloader:   &mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader + "@sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
 			wantImage:  customReloader + "@sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
 			wantPolicy: corev1.PullIfNotPresent,
 		},
 		{
 			name:       "version override only uses default reloader repo",
-			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Version: "0.24.0"},
+			reloader:   &mesheryv1alpha1.BrokerReloaderSpec{Version: "0.24.0"},
 			wantImage:  reloaderImageRepo + ":0.24.0",
 			wantPolicy: corev1.PullIfNotPresent,
 		},
 		{
 			name:       "moving tag sets PullAlways",
-			reloader:   mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader, Version: movingLatest},
+			reloader:   &mesheryv1alpha1.BrokerReloaderSpec{Repository: customReloader, Version: movingLatest},
 			wantImage:  customReloader + ":latest",
 			wantPolicy: corev1.PullAlways,
 		},
@@ -458,6 +465,18 @@ func TestBrokerReloaderImage(t *testing.T) {
 				t.Errorf("nats image = %q, want myregistry.corp.internal/nats:2.14.2-alpine", nats.Image)
 			}
 		})
+	}
+}
+
+func TestApplyContainerImageDigestGuard(t *testing.T) {
+	c := &corev1.Container{
+		Name:  reloaderName,
+		Image: "natsio/nats-server-config-reloader@sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+	}
+	applyContainerImage(c, "myregistry.corp.internal/nats-server-config-reloader", "", reloaderImageRepo)
+	const want = "myregistry.corp.internal/nats-server-config-reloader"
+	if c.Image != want || c.ImagePullPolicy != corev1.PullIfNotPresent {
+		t.Errorf("digest-pinned template got %s/%s, want %s/IfNotPresent", c.Image, c.ImagePullPolicy, want)
 	}
 }
 

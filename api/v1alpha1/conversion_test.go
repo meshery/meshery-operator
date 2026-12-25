@@ -44,7 +44,7 @@ func TestBrokerConversionRoundTrip(t *testing.T) {
 		Spec: BrokerSpec{
 			Repository: "myregistry.corp.internal/nats",
 			Version:    "2.14.2-alpine",
-			Reloader: BrokerReloaderSpec{
+			Reloader: &BrokerReloaderSpec{
 				Repository: "myregistry.corp.internal/nats-server-config-reloader",
 				Version:    "0.25.0",
 			},

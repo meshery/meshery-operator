@@ -27,7 +27,7 @@ type BrokerSpec struct {
 	// tag. When omitted the operator uses the pinned reloader image from its
 	// vendored chart.
 	// +optional
-	Reloader BrokerReloaderSpec `json:"reloader,omitempty" yaml:"reloader,omitempty"`
+	Reloader *BrokerReloaderSpec `json:"reloader,omitempty" yaml:"reloader,omitempty"`
 
 	// Repository overrides the default NATS image repository ("nats").
 	// When combined with Version, the full image is "<repository>:<version>";

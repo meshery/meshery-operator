@@ -103,7 +103,9 @@ func overlayStatefulSet(o *v1.StatefulSet, m *mesheryv1alpha1.Broker, replicas i
 				})
 			}
 		case reloaderName:
-			applyContainerImage(container, m.Spec.Reloader.Repository, m.Spec.Reloader.Version, reloaderImageRepo)
+			if m.Spec.Reloader != nil {
+				applyContainerImage(container, m.Spec.Reloader.Repository, m.Spec.Reloader.Version, reloaderImageRepo)
+			}
 		}
 	}
 }
@@ -117,9 +119,17 @@ func applyContainerImage(container *corev1.Container, repository, version, defau
 	if repository == "" && version == "" {
 		return
 	}
+	// Strip any digest ("@sha256:...") before looking for a tag colon so a
+	// digest-pinned chart image never leaks its hex digest as defaultTag.
+	baseImage := container.Image
+	if atIdx := strings.Index(baseImage, "@"); atIdx != -1 {
+		baseImage = baseImage[:atIdx]
+	}
+	lastSlash := strings.LastIndex(baseImage, "/")
+	lastColon := strings.LastIndex(baseImage, ":")
 	defaultTag := ""
-	if idx := strings.LastIndex(container.Image, ":"); idx != -1 {
-		defaultTag = container.Image[idx+1:]
+	if lastColon > lastSlash {
+		defaultTag = baseImage[lastColon+1:]
 	}
 	image, pullPolicy := utils.BuildImage(repository, version, defaultRepo, defaultTag)
 	container.Image = image
