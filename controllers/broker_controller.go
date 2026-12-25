@@ -40,6 +40,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -68,7 +69,8 @@ const (
 	// another controller manages, as a comma-separated list of Secret names.
 	// The Broker remembers them so a Secret that is temporarily missing or
 	// has no token is left for its owner to restore instead of being replaced
-	// by an operator-generated token.
+	// by an operator-generated token. Removing a name from this annotation
+	// (or deleting the annotation) returns that Secret to Broker management.
 	brokerExternalAuthSecretsAnnotation = "broker.meshery.io/external-auth-secrets"
 	externalAuthSecretRetryInterval     = 5 * time.Second
 )
@@ -569,17 +571,38 @@ func isAuthSecretExternallyManaged(baseResource *mesheryv1alpha1.Broker, name st
 // recordExternalAuthSecret records on the Broker that a credential Secret is
 // managed by another controller. The annotation is written before returning so
 // a later reconcile still remembers the ownership when the Secret is missing.
+//
+// The Broker is re-read before each write and the update is retried on conflict
+// so a concurrent Broker edit cannot discard the recorded ownership or another
+// controller's annotation entries. Removing this annotation entry (or the whole
+// annotation) returns the Secret to Broker management.
 func (r *BrokerReconciler) recordExternalAuthSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, name string) error {
 	if isAuthSecretExternallyManaged(baseResource, name) {
 		return nil
 	}
-	names := append(externalAuthSecretNames(baseResource), name)
-	sort.Strings(names)
-	if baseResource.Annotations == nil {
-		baseResource.Annotations = map[string]string{}
-	}
-	baseResource.Annotations[brokerExternalAuthSecretsAnnotation] = strings.Join(names, ",")
-	if err := r.Update(ctx, baseResource); err != nil {
+	key := client.ObjectKeyFromObject(baseResource)
+	var getErr error
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		getErr = nil
+		if err := r.Get(ctx, key, baseResource); err != nil {
+			getErr = err
+			return err
+		}
+		if isAuthSecretExternallyManaged(baseResource, name) {
+			return nil
+		}
+		names := append(externalAuthSecretNames(baseResource), name)
+		sort.Strings(names)
+		if baseResource.Annotations == nil {
+			baseResource.Annotations = map[string]string{}
+		}
+		baseResource.Annotations[brokerExternalAuthSecretsAnnotation] = strings.Join(names, ",")
+		return r.Update(ctx, baseResource)
+	})
+	if err != nil {
+		if getErr != nil {
+			return ErrGetBroker(getErr)
+		}
 		return ErrUpdateResource(err)
 	}
 	return nil

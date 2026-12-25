@@ -137,6 +137,22 @@ explicitly, and unparseable versions keep an exec liveness probe as the
 version-skew-safe fallback (an httpGet probe against an image without the
 endpoints would connection-refuse and crashloop it).
 
+### Broker authentication Secrets
+
+The Broker normally owns the `meshery-nats-auth` client token and, for
+clustered brokers, the `meshery-nats-route-auth` route password. When one of
+these Secrets is controlled by another controller (for example an
+ExternalSecret), the operator leaves it untouched and records its name in the
+`broker.meshery.io/external-auth-secrets` annotation on the Broker.
+
+While a recorded Secret is missing or has an empty token, reconciliation stops
+before applying workloads and reports `Ready=False` with reason
+`WaitingForAuthSecret` instead of generating a replacement token. To return a
+Secret to Broker management, remove its name from the
+`broker.meshery.io/external-auth-secrets` annotation (or delete the annotation)
+and make sure the other controller no longer owns the Secret. The operator then
+generates or repairs the token on its next reconcile.
+
 ### Broker upgrade cleanup
 
 Earlier broker builders named their StatefulSet and LoadBalancer Service after

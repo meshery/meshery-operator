@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -1247,6 +1248,221 @@ func TestEnsureAuthSecretExternallyManagedLifecycle(t *testing.T) {
 	}
 	if brokerUpdates != 1 {
 		t.Errorf("Broker annotation updates = %d, want 1", brokerUpdates)
+	}
+}
+
+func TestEnsureAuthSecretExternalAnnotationConflictPreservesOwnership(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	isController := true
+	broker := &v1alpha1.Broker{ObjectMeta: metav1.ObjectMeta{
+		Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+	}}
+	external := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      brokerpackage.AuthSecretName,
+			Namespace: testMesheryNamespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: testExternalSecretAPIVersion,
+				Kind:       "ExternalSecret",
+				Name:       testExternalSecretName,
+				UID:        types.UID("external-secret-conflict-controller"),
+				Controller: &isController,
+			}},
+		},
+		Data: map[string][]byte{authTokenKey: []byte(testExternalToken)},
+	}
+	const concurrentAnnotation = "example.com/concurrent-writer"
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, external).Build()
+	brokerUpdates, secretWrites := 0, 0
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			switch typed := obj.(type) {
+			case *corev1.Secret:
+				secretWrites++
+			case *v1alpha1.Broker:
+				brokerUpdates++
+				if brokerUpdates == 1 {
+					// Another writer updates the Broker before our first
+					// annotation update lands, causing an optimistic conflict.
+					stored := &v1alpha1.Broker{}
+					if err := base.Get(ctx, client.ObjectKeyFromObject(typed), stored); err != nil {
+						return err
+					}
+					if stored.Annotations == nil {
+						stored.Annotations = map[string]string{}
+					}
+					stored.Annotations[concurrentAnnotation] = "kept"
+					if err := base.Update(ctx, stored); err != nil {
+						return err
+					}
+					return apierrors.NewConflict(
+						schema.GroupResource{Group: "meshery.io", Resource: "brokers"},
+						typed.Name,
+						errors.New("simulated concurrent Broker update"),
+					)
+				}
+			}
+			return cl.Update(ctx, obj, opts...)
+		},
+	})
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	if err := r.ensureAuthSecret(ctx, broker); err != nil {
+		t.Fatalf("ensureAuthSecret after annotation conflict: %v", err)
+	}
+	if brokerUpdates != 2 {
+		t.Errorf("Broker updates = %d, want 2 (conflict then retry)", brokerUpdates)
+	}
+	if secretWrites != 0 {
+		t.Errorf("external Secret was written %d times, want 0", secretWrites)
+	}
+	storedBroker := &v1alpha1.Broker{}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(broker), storedBroker); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storedBroker.Annotations[brokerExternalAuthSecretsAnnotation], brokerpackage.AuthSecretName; got != want {
+		t.Errorf("Broker annotation %s = %q, want %q", brokerExternalAuthSecretsAnnotation, got, want)
+	}
+	if got := storedBroker.Annotations[concurrentAnnotation]; got != "kept" {
+		t.Errorf("concurrent annotation was lost: got %q, want %q", got, "kept")
+	}
+
+	// Once recorded, deleting the external Secret before the next reconcile
+	// must not make the operator generate its own replacement credential.
+	if err := base.Delete(ctx, external); err != nil {
+		t.Fatal(err)
+	}
+	current := &v1alpha1.Broker{}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(broker), current); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureAuthSecret(ctx, current); !errors.Is(err, errExternalAuthSecretPending) {
+		t.Fatalf("ensureAuthSecret after external Secret deletion = %v, want errExternalAuthSecretPending", err)
+	}
+	if brokerUpdates != 2 {
+		t.Errorf("Broker updates after deletion = %d, want 2", brokerUpdates)
+	}
+	if secretWrites != 0 {
+		t.Errorf("external Secret was written %d times, want 0", secretWrites)
+	}
+	if err := base.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testMesheryNamespace}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("operator recreated the deleted external Secret: %v", err)
+	}
+}
+
+func TestEnsureAuthSecretBothExternalSecretsRecordedAcrossConflicts(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	ctx := context.Background()
+	isController := true
+	broker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID,
+			Annotations: map[string]string{
+				brokerExternalAuthSecretsAnnotation: "preexisting-external-auth",
+			},
+		},
+		Spec: v1alpha1.BrokerSpec{Size: 3},
+	}
+	externalOwner := func(name string) []metav1.OwnerReference {
+		return []metav1.OwnerReference{{
+			APIVersion: testExternalSecretAPIVersion,
+			Kind:       "ExternalSecret",
+			Name:       name,
+			UID:        types.UID("external-uid-" + name),
+			Controller: &isController,
+		}}
+	}
+	clientSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            brokerpackage.AuthSecretName,
+			Namespace:       testMesheryNamespace,
+			OwnerReferences: externalOwner("external-client-auth"),
+		},
+		Data: map[string][]byte{authTokenKey: []byte(testClientToken)},
+	}
+	routeSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            brokerpackage.RouteAuthSecretName,
+			Namespace:       testMesheryNamespace,
+			OwnerReferences: externalOwner("external-route-auth"),
+		},
+		Data: map[string][]byte{authTokenKey: {}},
+	}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, clientSecret, routeSecret).Build()
+	brokerUpdates, secretWrites := 0, 0
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			switch typed := obj.(type) {
+			case *corev1.Secret:
+				secretWrites++
+			case *v1alpha1.Broker:
+				brokerUpdates++
+				// Conflict on the first attempt for each Secret so the retry
+				// must merge into the fresh Broker rather than overwrite it.
+				if brokerUpdates == 1 || brokerUpdates == 3 {
+					stored := &v1alpha1.Broker{}
+					if err := base.Get(ctx, client.ObjectKeyFromObject(typed), stored); err != nil {
+						return err
+					}
+					if stored.Annotations == nil {
+						stored.Annotations = map[string]string{}
+					}
+					stored.Annotations[fmt.Sprintf("example.com/concurrent-%d", brokerUpdates)] = "kept"
+					if err := base.Update(ctx, stored); err != nil {
+						return err
+					}
+					return apierrors.NewConflict(
+						schema.GroupResource{Group: "meshery.io", Resource: "brokers"},
+						typed.Name,
+						errors.New("simulated concurrent Broker update"),
+					)
+				}
+			}
+			return cl.Update(ctx, obj, opts...)
+		},
+	})
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	if err := r.ensureAuthSecret(ctx, broker); !errors.Is(err, errExternalAuthSecretPending) {
+		t.Fatalf("ensureAuthSecret = %v, want errExternalAuthSecretPending for the empty route token", err)
+	}
+	if brokerUpdates != 4 {
+		t.Errorf("Broker updates = %d, want 4 (two conflicts and two retries)", brokerUpdates)
+	}
+	if secretWrites != 0 {
+		t.Errorf("external Secrets were written %d times, want 0", secretWrites)
+	}
+	storedBroker := &v1alpha1.Broker{}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(broker), storedBroker); err != nil {
+		t.Fatal(err)
+	}
+	wantAnnotation := strings.Join([]string{brokerpackage.AuthSecretName, brokerpackage.RouteAuthSecretName, "preexisting-external-auth"}, ",")
+	if got := storedBroker.Annotations[brokerExternalAuthSecretsAnnotation]; got != wantAnnotation {
+		t.Errorf("Broker annotation %s = %q, want %q", brokerExternalAuthSecretsAnnotation, got, wantAnnotation)
+	}
+	for _, key := range []string{"example.com/concurrent-1", "example.com/concurrent-3"} {
+		if got := storedBroker.Annotations[key]; got != "kept" {
+			t.Errorf("concurrent annotation %s = %q, want %q", key, got, "kept")
+		}
+	}
+	if err := base.Delete(ctx, clientSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Delete(ctx, routeSecret); err != nil {
+		t.Fatal(err)
+	}
+	current := &v1alpha1.Broker{}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(broker), current); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureAuthSecret(ctx, current); !errors.Is(err, errExternalAuthSecretPending) {
+		t.Fatalf("ensureAuthSecret after deleting both external Secrets = %v, want errExternalAuthSecretPending", err)
+	}
+	for _, name := range []string{brokerpackage.AuthSecretName, brokerpackage.RouteAuthSecretName} {
+		if err := base.Get(ctx, types.NamespacedName{Name: name, Namespace: testMesheryNamespace}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+			t.Errorf("operator recreated deleted external Secret %s: %v", name, err)
+		}
 	}
 }
 
