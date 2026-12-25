@@ -110,14 +110,17 @@ func TestBrokerReadyTracksStatefulSetRollout(t *testing.T) {
 				objects = append(objects, object.(client.Object))
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(broker, &v1.StatefulSet{}).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
-				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-					if patch.Type() == types.ApplyPatchType {
-						if workload, ok := obj.(*v1.StatefulSet); ok {
-							appliedWorkload.DeepCopyInto(workload)
-						}
+				Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+					applied, ok := obj.(runtime.Unstructured)
+					if !ok || applied.GetObjectKind().GroupVersionKind().Kind != "StatefulSet" {
 						return nil
 					}
-					return c.Patch(ctx, obj, patch, opts...)
+					content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(appliedWorkload)
+					if err != nil {
+						return err
+					}
+					applied.SetUnstructuredContent(content)
+					return nil
 				},
 			}).Build()
 			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}

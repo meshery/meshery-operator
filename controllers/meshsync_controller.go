@@ -40,7 +40,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	util "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -571,11 +570,5 @@ func (r *MeshSyncReconciler) reconcileMeshsync(ctx context.Context, baseResource
 // apply performs a Server-Side Apply of the MeshSync Deployment using a stable
 // field manager.
 func (r *MeshSyncReconciler) apply(ctx context.Context, obj client.Object) error {
-	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
-	if err != nil {
-		return err
-	}
-	obj.GetObjectKind().SetGroupVersionKind(gvk)
-	//nolint:staticcheck // SA1019: moving to Client.Apply is a follow-up.
-	return r.Patch(ctx, obj, client.Apply, client.FieldOwner(meshsyncFieldManager), client.ForceOwnership)
+	return serverSideApply(ctx, r.Client, r.Scheme, obj, meshsyncFieldManager)
 }
