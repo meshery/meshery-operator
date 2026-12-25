@@ -387,6 +387,46 @@ var _ = Describe("Controller update reconciliation", func() {
 		}
 	})
 
+	It("rejects MeshSync when both spec.broker.native and spec.broker.custom.url are set, in every served version", func() {
+		const (
+			brokerKey       = "broker"
+			brokerURLKey    = "url"
+			customBrokerKey = "custom"
+			nativeBrokerKey = "native"
+		)
+		namespace := fmt.Sprintf("meshsync-cel-%d", GinkgoRandomSeed())
+		createNamespace(namespace)
+
+		newMeshSyncWithBroker := func(version, name string, broker map[string]interface{}) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]interface{}{
+				unstructuredAPIVersionKey: mesheryAPIGroupPrefix + version,
+				unstructuredKindKey:       testMeshSyncKind,
+				unstructuredMetadataKey:   map[string]interface{}{unstructuredNameKey: name, unstructuredNamespaceKey: namespace},
+				unstructuredSpecKey: map[string]interface{}{
+					brokerKey: broker,
+				},
+			}}
+		}
+
+		for _, version := range servedAdmissionVersions {
+			By("rejecting combined native and custom.url (" + version + ")")
+			err := k8sClient.Create(ctx, newMeshSyncWithBroker(version, "meshsync-both-"+version, map[string]interface{}{
+				nativeBrokerKey: map[string]interface{}{"name": "meshery-broker", "namespace": namespace},
+				customBrokerKey: map[string]interface{}{brokerURLKey: "nats://external-nats:4222"},
+			}), client.DryRunAll)
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), errWantInvalidAdmission, err)
+			Expect(err.Error()).To(ContainSubstring("mutually exclusive"))
+
+			By("admitting native-only and custom-only broker specs (" + version + ")")
+			Expect(k8sClient.Create(ctx, newMeshSyncWithBroker(version, "meshsync-native-"+version, map[string]interface{}{
+				nativeBrokerKey: map[string]interface{}{"name": "meshery-broker", "namespace": namespace},
+			}), client.DryRunAll)).To(Succeed())
+			Expect(k8sClient.Create(ctx, newMeshSyncWithBroker(version, "meshsync-custom-"+version, map[string]interface{}{
+				customBrokerKey: map[string]interface{}{brokerURLKey: "nats://external-nats:4222"},
+			}), client.DryRunAll)).To(Succeed())
+		}
+	})
+
 	It("re-reconciles MeshSync and recreates the mirrored auth Secret when deleted out-of-band", func() {
 		secretToken := "envtest-secret-token"
 		brokerNs := fmt.Sprintf("broker-auth-ns-%d", GinkgoRandomSeed())
