@@ -43,7 +43,7 @@ The project uses the Kubebuilder **`go.kubebuilder.io/v4`** layout (see
 | `make lint` / `make lint-fix` | Run `golangci-lint` (installed into `bin/`). |
 | `make install` / `make deploy` | Apply the CRDs / full operator to the current cluster. |
 | `make docker-build IMG=...` | Build the manager image. |
-| `make bundle` | Regenerate the OLM bundle (requires `operator-sdk`). |
+| `make bundle` | Regenerate and validate the OLM bundle (installs pinned `operator-sdk` into `./bin`). |
 | `make integration-tests` | Full kind e2e cycle (setup, assert, cleanup). See [testing.md](testing.md). |
 
 After changing API types or `+kubebuilder` markers, always run

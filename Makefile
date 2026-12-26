@@ -300,12 +300,14 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
 SETUP_ENVTEST ?= $(LOCALBIN)/setup-envtest
+OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.1
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 GOLANGCI_LINT_VERSION ?= v2.15.0
 SETUP_ENVTEST_VERSION ?= v0.24.1
+OPERATOR_SDK_VERSION ?= v1.42.3
 
 # go-install-versioned installs a Go-based tool at a pinned version into bin/,
 # re-installing when the on-disk binary reports a different version. The plain
@@ -369,11 +371,46 @@ setup-envtest: ## Download setup-envtest locally if necessary.
 	$(call go-install-versioned,$(SETUP_ENVTEST),$(SETUP_ENVTEST_VERSION),sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION),"$(SETUP_ENVTEST)" version)
 
 .PHONY: bundle
-bundle: manifests kustomize ## Generate bundle manifests and metadata, then validate generated files.
-	operator-sdk generate kustomize manifests -q
+bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metadata, then validate generated files.
+	"$(OPERATOR_SDK)" generate kustomize manifests -q
 	cd config/manager && "$(call checkout-path,$(KUSTOMIZE))" edit set image meshery/meshery-operator=$(IMG)
-	"$(KUSTOMIZE)" build config/manifests | operator-sdk generate bundle $(BUNDLE_GEN_FLAGS)
-	operator-sdk bundle validate ./bundle
+	"$(KUSTOMIZE)" build config/manifests | "$(OPERATOR_SDK)" generate bundle $(BUNDLE_GEN_FLAGS)
+	"$(OPERATOR_SDK)" bundle validate ./bundle
+
+.PHONY: operator-sdk
+operator-sdk: ## Download operator-sdk locally (bin/) for the current OS/ARCH if necessary.
+	@{ \
+	set -e ;\
+	unset CDPATH ;\
+	mkdir -p "$(LOCALBIN)" ;\
+	bindir=$$(cd "$(LOCALBIN)" && pwd -P) ;\
+	sdkdir=$$(cd "$$(dirname "$(OPERATOR_SDK)")" 2>/dev/null && pwd -P) || sdkdir= ;\
+	if [ "$$sdkdir" = "$$bindir" ]; then \
+		if [ ! -x "$(OPERATOR_SDK)" ] || ! "$(OPERATOR_SDK)" version 2>/dev/null | grep -qF "$(OPERATOR_SDK_VERSION)"; then \
+			if [ -d "$(OPERATOR_SDK)" ]; then \
+				echo "$(OPERATOR_SDK) is a directory; remove it to install operator-sdk $(OPERATOR_SDK_VERSION)" >&2 ;\
+				exit 1 ;\
+			fi ;\
+			echo "Installing operator-sdk $(OPERATOR_SDK_VERSION)" ;\
+			download= ;\
+			trap '[ -z "$$download" ] || rm -f "$$download"' EXIT ;\
+			trap 'exit 130' INT ;\
+			trap 'exit 129' HUP ;\
+			trap 'exit 143' TERM ;\
+			download=$$(mktemp "$(OPERATOR_SDK).download.XXXXXX") ;\
+			curl -fsSLo "$$download" "https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_$$(go env GOOS)_$$(go env GOARCH)" ;\
+			chmod 755 "$$download" ;\
+			mv -f "$$download" "$(OPERATOR_SDK)" ;\
+		fi ;\
+	else \
+		if [ ! -f "$(OPERATOR_SDK)" ] || [ ! -x "$(OPERATOR_SDK)" ]; then \
+			echo "$(OPERATOR_SDK) is outside $(LOCALBIN) and is not an executable file; fix the override, or unset it to install operator-sdk $(OPERATOR_SDK_VERSION)" >&2 ;\
+			exit 1 ;\
+		fi ;\
+		"$(OPERATOR_SDK)" version 2>/dev/null | grep -qF "$(OPERATOR_SDK_VERSION)" || \
+			echo "Using $(OPERATOR_SDK) as supplied; it does not report the pinned $(OPERATOR_SDK_VERSION)" ;\
+	fi ;\
+	}
 
 .PHONY: bundle-build
 bundle-build: ## Build the bundle image.

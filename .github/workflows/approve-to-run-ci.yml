@@ -94,8 +94,6 @@ jobs:
     # Fail the build if committed generated artifacts (DeepCopy, CRDs, RBAC,
     # webhook manifests, and the flat operator install manifest fetched by
     # mesheryctl) drift from the Go source and the config/ kustomize tree.
-    # Bundle regeneration is not gated here because it requires the operator-sdk
-    # binary; see WS-1/WS-8.
     manifests-drift:
         name: Generated manifests drift gate
         runs-on: ubuntu-24.04
@@ -142,5 +140,56 @@ jobs:
               if grep -rnE ':([A-Za-z0-9._]+-)?latest([[:space:]"'"'"',]|$)' \
                    config/ bundle/ Makefile; then
                 echo "::error::A moving image tag was found. Pin a published release with 'make stamp-release OPERATOR_RELEASE_VERSION=<version>'."
+                exit 1
+              fi
+
+    # Fail the build if committed OLM bundle artifacts (bundle/manifests,
+    # bundle/metadata, bundle/tests) drift from config/manifests or fail
+    # operator-sdk bundle validation. Checks out into a path containing a
+    # space, matching test and manifests-drift.
+    bundle-drift:
+        name: OLM bundle drift gate
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        defaults:
+            run:
+                working-directory: meshery operator
+        steps:
+          - name: Checkout code
+            uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+            with:
+              path: meshery operator
+          - name: Set up Go
+            uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+            with:
+              go-version-file: meshery operator/go.mod
+              cache: true
+              cache-dependency-path: meshery operator/go.sum
+          - name: Capture committed createdAt
+            id: created-at
+            run: |
+              created_at=$(sed -n 's/^    createdAt: //p' bundle/manifests/meshery-operator.clusterserviceversion.yaml)
+              echo "value=${created_at}" >> "$GITHUB_OUTPUT"
+          - name: Regenerate and validate OLM bundle
+            run: make bundle
+          - name: Verify no bundle drift
+            env:
+              COMMITTED_CREATED_AT: ${{ steps.created-at.outputs.value }}
+            run: |
+              # operator-sdk generate bundle stamps the current UTC time into createdAt
+              # on every run; restore the committed timestamp so wall-clock time alone
+              # never trips the drift gate.
+              if [ -n "$COMMITTED_CREATED_AT" ]; then
+                python3 -c '
+              import os, re
+              p = "bundle/manifests/meshery-operator.clusterserviceversion.yaml"
+              text = open(p, encoding="utf-8").read()
+              val = os.environ["COMMITTED_CREATED_AT"]
+              text = re.sub(r"^    createdAt: .*", f"    createdAt: {val}", text, count=1, flags=re.M)
+              open(p, "w", encoding="utf-8").write(text)
+              '
+              fi
+              if ! git diff --exit-code; then
+                echo "::error::OLM bundle files are out of date. Run 'make bundle' and commit the result."
                 exit 1
               fi

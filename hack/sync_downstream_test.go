@@ -1646,7 +1646,9 @@ func runMakeDeployTarget(t *testing.T, c deployCheckout, target, kustomize strin
 
 	args := append([]string{"--no-print-directory", "-f", filepath.Join(root, "Makefile"), target,
 		"KUSTOMIZE=" + kustomize, "KUSTOMIZE_VERSION=" + kustomizePin,
-		"CONTROLLER_GEN=" + c.controllerGen, "IMG=" + deployImage}, makeArgs...)
+		"CONTROLLER_GEN=" + c.controllerGen,
+		"OPERATOR_SDK=" + filepath.Join(stubs, "operator-sdk"),
+		"IMG=" + deployImage}, makeArgs...)
 	cmd := exec.Command("make", args...)
 	cmd.Dir = c.dir
 	// A later PATH entry in Env wins over the inherited one.
