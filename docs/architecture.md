@@ -63,8 +63,11 @@ validating NATS endpoints (optionally prefixed with `nats://` or `tls://`, or ba
 `host:port`) with valid ports (1–65535), IPv4, bracketed IPv6, and optional
 userinfo, synchronously rejecting invalid schemes (e.g. `http://`) and unrendered
 template placeholders (e.g. `${PLAYGROUND_NATS_URL}`) at admission before
-MeshSync pods can enter CrashLoopBackOff. Markers are duplicated across `v1alpha1`
-and `v1alpha2`. `TestLoadBalancerSourceRangesPattern`,
+MeshSync pods can enter CrashLoopBackOff. `$` is valid in that userinfo, and Kubernetes
+expands `$$` and `$(VAR)` in env values, so `pkg/meshsync` escapes the URL before it
+becomes `BROKER_URL` and only then adds the operator's own `$(NATS_TOKEN)` reference:
+users write the URL as it is. Markers are duplicated across `v1alpha1` and
+`v1alpha2`. `TestLoadBalancerSourceRangesPattern`,
 `TestExternalEndpointOverridePattern`, and `TestCustomBrokerURLPattern`
 (api/v1alpha1) keep the generated patterns identical and property-test them,
 and envtest specs check server-side dry runs are refused in both versions.
