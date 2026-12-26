@@ -133,7 +133,7 @@ func (r *BrokerReconciler) deleteLegacyBrokerChildren(ctx context.Context, broke
 		kind := brokerChildKind(object)
 		r.Log.Info("Requested obsolete broker resource deletion", "kind", kind, "namespace", object.GetNamespace(), "name", object.GetName())
 		if r.Recorder != nil {
-			r.Recorder.Eventf(broker, corev1.EventTypeNormal, "ObsoleteBrokerResourceCleanup", "Requested deletion of obsolete %s %s/%s", kind, object.GetNamespace(), object.GetName())
+			r.Recorder.Eventf(broker, object, corev1.EventTypeNormal, "ObsoleteBrokerResourceCleanup", "Delete", "Requested deletion of obsolete %s %s/%s", kind, object.GetNamespace(), object.GetName())
 		}
 	}
 	// Delete is asynchronous: retry until the old API objects are absent.

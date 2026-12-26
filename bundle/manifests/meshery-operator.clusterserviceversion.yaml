@@ -108,7 +108,7 @@ spec:
           - update
           - watch
         - apiGroups:
-          - ""
+          - events.k8s.io
           resources:
           - events
           verbs:
@@ -276,7 +276,7 @@ spec:
           - patch
           - delete
         - apiGroups:
-          - ""
+          - events.k8s.io
           resources:
           - events
           verbs:
