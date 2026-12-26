@@ -37,8 +37,13 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // BrokerReconciler reconciles a Broker object
@@ -341,7 +346,57 @@ func (r *BrokerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.Secret{}).
+		// Owns sees only the Secrets the Broker controls. A credential Secret that
+		// another controller owns (an ExternalSecret, for example) keeps that owner,
+		// so watch the credential Secrets by name as well: NATS must restart with a
+		// new token, as MeshSync does.
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.brokersForAuthSecret),
+			builder.WithPredicates(authSecretPredicates()...),
+		).
 		Complete(r)
+}
+
+// authSecretPredicates let the watch by name react when a NATS credential
+// Secret is created or updated, but not when it is deleted. A Secret that the
+// Broker controls still comes back through Owns. Deleting a Secret that another
+// controller owns does not start a reconcile: one that ran while the Secret is
+// missing would replace it with a random token and restart NATS with that
+// token. When the owner recreates it, the create event restarts NATS if the
+// token changed.
+func authSecretPredicates() []predicate.Predicate {
+	return []predicate.Predicate{
+		predicate.NewPredicateFuncs(isBrokerAuthSecret),
+		predicate.Funcs{DeleteFunc: func(event.DeleteEvent) bool { return false }},
+	}
+}
+
+// isBrokerAuthSecret reports whether obj is one of the Secrets that hold the
+// NATS credentials.
+func isBrokerAuthSecret(obj client.Object) bool {
+	return obj != nil && (obj.GetName() == brokerpackage.AuthSecretName || obj.GetName() == brokerpackage.RouteAuthSecretName)
+}
+
+// brokersForAuthSecret maps an event on a NATS credential Secret to the Brokers
+// in its namespace.
+func (r *BrokerReconciler) brokersForAuthSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+	if !isBrokerAuthSecret(obj) || obj.GetNamespace() == "" {
+		return nil
+	}
+	var brokers mesheryv1alpha1.BrokerList
+	if err := r.List(ctx, &brokers, client.InNamespace(obj.GetNamespace())); err != nil {
+		r.Log.Error(err, "unable to list Brokers for auth Secret watch", "secret", obj.GetName(), "namespace", obj.GetNamespace())
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(brokers.Items))
+	for i := range brokers.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+			Name:      brokers.Items[i].Name,
+			Namespace: brokers.Items[i].Namespace,
+		}})
+	}
+	return requests
 }
 
 func (r *BrokerReconciler) Cleanup(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
@@ -378,12 +433,17 @@ func (r *BrokerReconciler) reconcileBroker(ctx context.Context, baseResource *me
 	// that Secret must exist before the pod starts. Generate it once and keep the
 	// existing token on subsequent reconciles (SSA-applying a fresh random token
 	// every reconcile would rotate it and drop client connections).
-	if err := r.ensureAuthSecret(ctx, baseResource); err != nil {
+	authHash, err := r.ensureAuthSecret(ctx, baseResource)
+	if err != nil {
 		return false, err
 	}
 	rolloutComplete := false
 	for _, object := range brokerpackage.GetObjects(baseResource) {
 		object.SetNamespace(baseResource.Namespace)
+		if workload, ok := object.(*appsv1.StatefulSet); ok {
+			// NATS reads the token only when it starts: restart it when the token changes.
+			brokerpackage.SetAuthHash(&workload.Spec.Template, authHash)
+		}
 		if err := ctrl.SetControllerReference(baseResource, object, r.Scheme); err != nil {
 			return false, ErrReconcileBroker(err)
 		}
@@ -401,22 +461,30 @@ func (r *BrokerReconciler) reconcileBroker(ctx context.Context, baseResource *me
 
 // ensureAuthSecret prepares the client token and, for clustered brokers, a
 // separate route password before applying the StatefulSet. The route Secret is
-// retained across scale-downs so scaling back up reuses it.
-func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker) error {
-	if err := r.ensureBrokerSecret(ctx, baseResource, brokerpackage.AuthSecretName); err != nil {
-		return err
+// retained across scale-downs so scaling back up reuses it. It returns the
+// brokerpackage.AuthHash of the credentials the NATS pods read.
+func (r *BrokerReconciler) ensureAuthSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker) (string, error) {
+	token, err := r.ensureBrokerSecret(ctx, baseResource, brokerpackage.AuthSecretName)
+	if err != nil {
+		return "", err
 	}
+	credentials := [][]byte{token}
 	if baseResource.Spec.Size > 1 {
-		return r.ensureBrokerSecret(ctx, baseResource, brokerpackage.RouteAuthSecretName)
+		routeToken, err := r.ensureBrokerSecret(ctx, baseResource, brokerpackage.RouteAuthSecretName)
+		if err != nil {
+			return "", err
+		}
+		credentials = append(credentials, routeToken)
 	}
-	return nil
+	return brokerpackage.AuthHash(credentials...), nil
 }
 
 // ensureBrokerSecret generates a credential once and repairs missing or empty
 // keys, and ensures pre-existing unowned Secrets are controlled by the Broker so
 // the Owns(&corev1.Secret{}) watch can self-heal them. The NATS container
-// references the key through a non-optional selector.
-func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, name string) error {
+// references the key through a non-optional selector. It returns the token the
+// Secret holds.
+func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, name string) ([]byte, error) {
 	key := types.NamespacedName{Name: name, Namespace: baseResource.Namespace}
 	existing := &corev1.Secret{}
 	err := r.Get(ctx, key, existing)
@@ -424,36 +492,43 @@ func (r *BrokerReconciler) ensureBrokerSecret(ctx context.Context, baseResource 
 		return r.reconcileExistingBrokerSecret(ctx, baseResource, existing)
 	}
 	if !kubeerror.IsNotFound(err) {
-		return ErrGetBroker(err)
+		return nil, ErrGetBroker(err)
 	}
 
 	token, err := brokerpackage.GenerateToken()
 	if err != nil {
-		return ErrCreateBroker(err)
+		return nil, ErrCreateBroker(err)
 	}
 	secret := brokerpackage.BuildAuthSecret(baseResource.Namespace, token)
 	secret.Name = name
 	if err := ctrl.SetControllerReference(baseResource, secret, r.Scheme); err != nil {
-		return ErrReconcileBroker(err)
+		return nil, ErrReconcileBroker(err)
 	}
 	if err := r.Create(ctx, secret); err != nil {
 		if kubeerror.IsAlreadyExists(err) {
-			return nil
+			// Created at the same moment elsewhere: repair it like any existing
+			// Secret, then use the token stored there. This Get reads the same
+			// cache that has just missed the Secret, so it can miss it again;
+			// that reconcile then fails, and its retry finds the Secret.
+			if getErr := r.Get(ctx, key, existing); getErr != nil {
+				return nil, ErrGetBroker(getErr)
+			}
+			return r.reconcileExistingBrokerSecret(ctx, baseResource, existing)
 		}
-		return ErrCreateBroker(err)
+		return nil, ErrCreateBroker(err)
 	}
-	return nil
+	return []byte(token), nil
 }
 
 // reconcileExistingBrokerSecret repairs an empty or missing token key and
 // attaches the Broker as controller owner when the Secret has no existing
-// controller OwnerReference.
-func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, existing *corev1.Secret) error {
+// controller OwnerReference. It returns the token the Secret holds.
+func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, baseResource *mesheryv1alpha1.Broker, existing *corev1.Secret) ([]byte, error) {
 	needsUpdate := false
 	if len(existing.Data["token"]) == 0 {
 		token, err := brokerpackage.GenerateToken()
 		if err != nil {
-			return ErrCreateBroker(err)
+			return nil, ErrCreateBroker(err)
 		}
 		if existing.Data == nil {
 			existing.Data = map[string][]byte{}
@@ -463,16 +538,16 @@ func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, ba
 	}
 	if v1.GetControllerOf(existing) == nil {
 		if err := ctrl.SetControllerReference(baseResource, existing, r.Scheme); err != nil {
-			return ErrReconcileBroker(err)
+			return nil, ErrReconcileBroker(err)
 		}
 		needsUpdate = true
 	}
 	if needsUpdate {
 		if err := r.Update(ctx, existing); err != nil {
-			return ErrUpdateResource(err)
+			return nil, ErrUpdateResource(err)
 		}
 	}
-	return nil
+	return existing.Data["token"], nil
 }
 
 // apply performs a Server-Side Apply of a single owned object using a stable

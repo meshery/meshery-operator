@@ -522,7 +522,7 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(m).Build()
 		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-		secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+		secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -556,7 +556,7 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, m).Build()
 		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-		secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+		secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -587,7 +587,7 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, m).Build()
 		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-		secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+		secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -618,7 +618,7 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, m).Build()
 		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-		secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+		secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -643,7 +643,7 @@ func TestMeshSyncEnsureBrokerTokenSecret(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(m).Build()
 		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-		secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+		secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -681,7 +681,7 @@ func TestMeshSyncEnsureBrokerTokenSecretCrossNamespace(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(srcSecret, m).Build()
 	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-	secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+	secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -768,7 +768,7 @@ func TestMeshSyncEnsureBrokerTokenSecretMissingToken(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, m).Build()
 			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
 
-			secretName, err := r.ensureBrokerTokenSecret(context.Background(), m)
+			secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
 			if err == nil {
 				t.Fatal("expected error for tokenless auth Secret, got nil")
 			}

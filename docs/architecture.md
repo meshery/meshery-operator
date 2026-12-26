@@ -109,6 +109,17 @@ namespace, even when there is no Broker custom resource. Reconciliation updates
 the Deployment's `BROKER_URL` and MeshSync's `status.publishing-to` from the
 current Service endpoint.
 
+NATS and MeshSync read the NATS token through environment variables, which
+Kubernetes resolves only when a container starts. Both controllers therefore
+write a hash of the credentials into the `meshery.io/nats-auth-hash` annotation
+of the pod template: the token, plus the route password for a clustered Broker's
+NATS pods. When a credential changes, the hash changes and the pods restart
+with the new credentials; otherwise nothing restarts. The
+Broker controller watches `meshery-nats-auth` and `meshery-nats-route-auth` by
+name, because a Secret that another controller owns raises no `Owns` event.
+That watch ignores deletes: deleting a Secret that another controller owns does
+not by itself make the Broker controller replace it with a random token.
+
 ### Known structural debt (tracked in the modernization plan)
 
 - The reconcile sync overwrites `existing.Spec = desired.Spec` and gates on

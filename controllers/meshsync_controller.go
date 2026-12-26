@@ -480,11 +480,12 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 // MeshSync pod through a secretKeyRef: a pod can only reference Secrets in its
 // own namespace, so when the native broker lives elsewhere its auth Secret is
 // mirrored (SSA) into the MeshSync's namespace. Returns the Secret name in the
-// MeshSync's namespace, or "" when the broker runs without token auth (or a
-// custom broker URL is configured).
-func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mesheryv1alpha1.MeshSync) (string, error) {
+// MeshSync's namespace and the brokerpackage.AuthHash of the token, or "" for
+// both when the broker runs without token auth (or a custom broker URL is
+// configured).
+func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mesheryv1alpha1.MeshSync) (string, string, error) {
 	if m.Spec.Broker.Custom.URL != "" || m.Spec.Broker.Native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
-		return "", nil
+		return "", "", nil
 	}
 	brokerNamespace := m.Spec.Broker.Native.Namespace
 	if brokerNamespace == "" {
@@ -493,15 +494,16 @@ func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mes
 	src := &corev1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: brokerNamespace}, src); err != nil {
 		if kubeerror.IsNotFound(err) {
-			return "", nil // token auth not in use
+			return "", "", nil // token auth not in use
 		}
-		return "", err
+		return "", "", err
 	}
 	if len(src.Data[natsTokenSecretKey]) == 0 {
-		return "", ErrAuthSecretMissingToken(brokerNamespace, brokerpackage.AuthSecretName)
+		return "", "", ErrAuthSecretMissingToken(brokerNamespace, brokerpackage.AuthSecretName)
 	}
+	authHash := brokerpackage.AuthHash(src.Data[natsTokenSecretKey])
 	if brokerNamespace == m.Namespace {
-		return brokerpackage.AuthSecretName, nil
+		return brokerpackage.AuthSecretName, authHash, nil
 	}
 
 	mirror := &corev1.Secret{
@@ -511,12 +513,12 @@ func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mes
 		Data:       src.Data,
 	}
 	if err := util.SetControllerReference(m, mirror, r.Scheme); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := r.apply(ctx, mirror); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return brokerpackage.AuthSecretName, nil
+	return brokerpackage.AuthSecretName, authHash, nil
 }
 
 // natsURL builds a scheme-qualified, credential-free broker URL.
@@ -552,11 +554,15 @@ func sanitizePublishingURL(rawURL string) string {
 // read-modify-DeepEqual hot-loop and lets the API server keep its defaulted
 // fields (WS-3 §4.3 #13, §6.2.2).
 func (r *MeshSyncReconciler) reconcileMeshsync(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) error {
-	tokenSecret, err := r.ensureBrokerTokenSecret(ctx, baseResource)
+	tokenSecret, authHash, err := r.ensureBrokerTokenSecret(ctx, baseResource)
 	if err != nil {
 		return ErrReconcileMeshsync(err)
 	}
 	desired := meshsyncpackage.GetServerObject(baseResource, tokenSecret, meshsyncpackage.WithServiceAccountName(r.ServiceAccountName))
+	if deployment, ok := desired.(*appsv1.Deployment); ok {
+		// MeshSync reads the token only when it starts: restart it when the token changes.
+		brokerpackage.SetAuthHash(&deployment.Spec.Template, authHash)
+	}
 	desired.SetNamespace(baseResource.Namespace)
 	if err := util.SetControllerReference(baseResource, desired, r.Scheme); err != nil {
 		return ErrReconcileMeshsync(err)
