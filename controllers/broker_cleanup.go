@@ -282,13 +282,21 @@ func (r *BrokerReconciler) meshSyncBrokerRolledOut(ctx context.Context, broker *
 	return true, nil
 }
 
-// meshSyncDeploymentRolloutComplete rejects stale, unavailable or reported terminating replicas.
+// meshSyncDeploymentRolloutComplete rejects stale, unavailable or reported
+// terminating replicas. The broker cleanup needs the old consumer gone.
 func meshSyncDeploymentRolloutComplete(deployment *appsv1.Deployment, replicas int32) bool {
+	return meshSyncDeploymentRolledOut(deployment, replicas) &&
+		(deployment.Status.TerminatingReplicas == nil || *deployment.Status.TerminatingReplicas == 0)
+}
+
+// meshSyncDeploymentRolledOut rejects stale or unavailable replicas but not
+// terminating ones: a pod on an unreachable node can stay Terminating after its
+// replacement is serving.
+func meshSyncDeploymentRolledOut(deployment *appsv1.Deployment, replicas int32) bool {
 	return deployment.Spec.Replicas != nil && *deployment.Spec.Replicas == replicas &&
 		deployment.Status.ObservedGeneration >= deployment.Generation &&
 		deployment.Status.UpdatedReplicas == replicas && deployment.Status.Replicas == replicas &&
-		deployment.Status.ReadyReplicas == replicas && deployment.Status.AvailableReplicas == replicas &&
-		(deployment.Status.TerminatingReplicas == nil || *deployment.Status.TerminatingReplicas == 0)
+		deployment.Status.ReadyReplicas == replicas && deployment.Status.AvailableReplicas == replicas
 }
 
 // brokerEnvMatches checks unique broker variables and token-expansion order,
