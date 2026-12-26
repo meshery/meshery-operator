@@ -223,6 +223,125 @@ assert_networking_reconfiguration() {
   echo "✅ Service reconfigured in place (same UID) — no recreation."
 }
 
+# Verify the operator acquired its leader-election Lease in $OPERATOR_NAMESPACE.
+assert_leader_election() {
+  echo "🔍 Asserting operator leader-election Lease..."
+  local holder
+  holder=$(kubectl --namespace "$OPERATOR_NAMESPACE" get lease meshery-operator-leader.meshery.io \
+    -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+  if [ -z "$holder" ]; then
+    echo "❌ Leader-election Lease 'meshery-operator-leader.meshery.io' has no holderIdentity"
+    kubectl --namespace "$OPERATOR_NAMESPACE" get leases -o yaml || true
+    exit 1
+  fi
+  echo "✅ Operator holds leader-election Lease (holderIdentity=$holder)"
+}
+
+# Verify in-place reconfiguration to LoadBalancer (with pending ingress -> empty
+# external endpoint on kind) and back to ClusterIP without recreating the Service.
+assert_loadbalancer_reconfiguration() {
+  echo "🔍 Asserting in-place service reconfiguration (NodePort -> LoadBalancer -> ClusterIP)..."
+
+  local svc_uid_before
+  svc_uid_before=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.metadata.uid}' 2>/dev/null)
+
+  kubectl --namespace "$OPERATOR_NAMESPACE" patch broker meshery-broker --type=merge \
+    -p '{"spec":{"service":{"type":"LoadBalancer"}}}'
+
+  local timeout=120 svc_type internal ext
+  while [ $timeout -gt 0 ]; do
+    svc_type=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.spec.type}' 2>/dev/null)
+    internal=$(kubectl --namespace "$OPERATOR_NAMESPACE" get broker meshery-broker -o jsonpath='{.status.endpoint.internal}' 2>/dev/null)
+    ext=$(kubectl --namespace "$OPERATOR_NAMESPACE" get broker meshery-broker -o jsonpath='{.status.endpoint.external}' 2>/dev/null)
+    if [ "$svc_type" = "LoadBalancer" ] && [ -n "$internal" ] && [ -z "$ext" ]; then
+      echo "✅ Service reconciled to LoadBalancer in-cluster (internal=$internal, external pending='')"
+      break
+    fi
+    sleep 5
+    timeout=$((timeout - 5))
+  done
+  if [ $timeout -le 0 ]; then
+    echo "❌ Service did not reconcile to LoadBalancer with pending external endpoint (type=$svc_type internal=$internal ext=$ext)"
+    exit 1
+  fi
+
+  local svc_uid_after
+  svc_uid_after=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.metadata.uid}' 2>/dev/null)
+  if [ -n "$svc_uid_before" ] && [ "$svc_uid_before" != "$svc_uid_after" ]; then
+    echo "❌ Service was recreated (UID changed) on LoadBalancer transition"
+    exit 1
+  fi
+
+  kubectl --namespace "$OPERATOR_NAMESPACE" patch broker meshery-broker --type=merge \
+    -p '{"spec":{"service":{"type":"ClusterIP"}}}'
+  timeout=120
+  while [ $timeout -gt 0 ]; do
+    svc_type=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.spec.type}' 2>/dev/null)
+    if [ "$svc_type" = "ClusterIP" ]; then
+      echo "✅ Service restored to ClusterIP in place"
+      break
+    fi
+    sleep 5
+    timeout=$((timeout - 5))
+  done
+  if [ $timeout -le 0 ]; then
+    echo "❌ Service did not restore to ClusterIP"
+    exit 1
+  fi
+}
+
+# Verify deleting Broker and MeshSync CRs while the operator is running removes
+# the CRs and lets Kubernetes garbage-collect their owned workloads.
+assert_cr_deletion_cleanup() {
+  echo "🔍 Asserting live CR deletion and Kubernetes garbage collection..."
+  local ns="e2e-cr-delete"
+  kubectl delete namespace "$ns" --ignore-not-found --wait=true --timeout=120s
+  kubectl create namespace "$ns"
+
+  kubectl --namespace "$ns" apply -f - <<EOF
+apiVersion: meshery.io/v1alpha1
+kind: Broker
+metadata:
+  name: e2e-del-broker
+spec:
+  size: 1
+---
+apiVersion: meshery.io/v1alpha1
+kind: MeshSync
+metadata:
+  name: e2e-del-meshsync
+spec:
+  size: 1
+  broker:
+    native:
+      name: e2e-del-broker
+      namespace: $ns
+EOF
+
+  local timeout=120
+  while [ $timeout -gt 0 ]; do
+    if kubectl --namespace "$ns" get statefulset/meshery-nats service/meshery-nats deployment/e2e-del-meshsync >/dev/null 2>&1; then
+      break
+    fi
+    sleep 3
+    timeout=$((timeout - 3))
+  done
+  if [ $timeout -le 0 ]; then
+    echo "❌ Owned workloads were not created in $ns before deletion test"
+    kubectl --namespace "$ns" get all || true
+    kubectl delete namespace "$ns" --ignore-not-found --wait=false || true
+    exit 1
+  fi
+
+  kubectl --namespace "$ns" delete meshsync/e2e-del-meshsync broker/e2e-del-broker
+  kubectl --namespace "$ns" wait --for=delete --timeout=120s \
+    meshsync/e2e-del-meshsync broker/e2e-del-broker \
+    deployment/e2e-del-meshsync statefulset/meshery-nats service/meshery-nats
+
+  kubectl delete namespace "$ns" --ignore-not-found --wait=true --timeout=120s
+  echo "✅ Live CR deletion cleared CRs and garbage-collected owned workloads"
+}
+
 # Validate the v1alpha1 <-> v1alpha2 conversion webhook end to end: the Broker was
 # created as v1alpha1, so reading it as v1alpha2 exercises the conversion webhook
 # (and requires cert-manager to have injected the CRD's caBundle).
@@ -384,6 +503,9 @@ assert_resources() {
   assert_meshsync_rbac
   assert_conversion_webhook
   assert_networking_reconfiguration
+  assert_loadbalancer_reconfiguration
+  assert_leader_election
+  assert_cr_deletion_cleanup
   if [ "${BROKER_UPGRADE_FIXTURE:-0}" = "1" ]; then
     assert_legacy_broker_cleanup
   fi
