@@ -12,6 +12,7 @@ data:
       "http_port": 8222,
       "lame_duck_duration": "30s",
       "lame_duck_grace_period": "10s",
+      "max_payload": 8388608,
       "pid_file": "/var/run/nats/nats.pid",
       "port": 4222,
       "server_name": $SERVER_NAME

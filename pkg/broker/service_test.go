@@ -118,6 +118,16 @@ func TestGetObjectsClusteredBroker(t *testing.T) {
 	assertClusterResources(t, objects, headless, m)
 }
 
+func TestGetObjectsMaxPayload(t *testing.T) {
+	const want = 8 << 20
+	for _, size := range []int32{0, 1, 3} {
+		config, _ := clusteredBrokerConfigAndService(t, GetObjects(brokerFixture(size, corev1.ServiceTypeClusterIP)))
+		if got := parseRenderedClusterConfig(t, config).MaxPayload; got != want {
+			t.Errorf("size %d: max_payload = %d, want %d", size, got, want)
+		}
+	}
+}
+
 func clusteredBrokerConfigAndService(t *testing.T, objects []Object) (string, *corev1.Service) {
 	t.Helper()
 
@@ -151,6 +161,7 @@ type renderedClusterConfig struct {
 		Port          int32
 		NoAdvertise   bool `json:"no_advertise"`
 	}
+	MaxPayload int64 `json:"max_payload"`
 }
 
 func parseRenderedClusterConfig(t *testing.T, config string) renderedClusterConfig {
