@@ -1646,7 +1646,9 @@ func runMakeDeployTarget(t *testing.T, c deployCheckout, target, kustomize strin
 
 	args := append([]string{"--no-print-directory", "-f", filepath.Join(root, "Makefile"), target,
 		"KUSTOMIZE=" + kustomize, "KUSTOMIZE_VERSION=" + kustomizePin,
-		"CONTROLLER_GEN=" + c.controllerGen, "IMG=" + deployImage}, makeArgs...)
+		"CONTROLLER_GEN=" + c.controllerGen,
+		"OPERATOR_SDK=" + filepath.Join(stubs, "operator-sdk"),
+		"IMG=" + deployImage}, makeArgs...)
 	cmd := exec.Command("make", args...)
 	cmd.Dir = c.dir
 	// A later PATH entry in Env wins over the inherited one.
@@ -1716,4 +1718,136 @@ func TestMakeDeployAndBundleRunKustomizeEditFromConfigManager(t *testing.T) {
 			})
 		}
 	}
+}
+
+const (
+	operatorSDKPin     = "v1.42.3"
+	operatorSDKPinLine = `operator-sdk version: "v1.42.3", commit: "0000000"`
+)
+
+func runMakeOperatorSDK(t *testing.T, c kindCheckout, sdkPath string) makeKindRun {
+	t.Helper()
+
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolving repository root: %v", err)
+	}
+	stubs := t.TempDir()
+	curlLog := filepath.Join(stubs, "curl.log")
+	writeFile(t, filepath.Join(stubs, "curl"), `#!/bin/sh
+out= url=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	(-*o) out="$2"; shift 2 ;;
+	(-*) shift ;;
+	(*) url="$1"; shift ;;
+	esac
+done
+printf '%s\t%s\tstub\n' "$out" "$url" >> "$CURL_STUB_LOG"
+printf '#!/bin/sh\necho "%s"\n' "$CURL_STUB_SDK_LINE" > "$out"
+`)
+	if err := os.Chmod(filepath.Join(stubs, "curl"), 0o755); err != nil {
+		t.Fatalf("chmod curl stand-in: %v", err)
+	}
+
+	cmd := exec.Command("make", "--no-print-directory", "-f", filepath.Join(root, "Makefile"), "operator-sdk",
+		"LOCALBIN="+c.localbin, "OPERATOR_SDK="+sdkPath, "OPERATOR_SDK_VERSION="+operatorSDKPin)
+	cmd.Dir = c.dir
+	cmd.Env = append(childMakeEnv(),
+		"PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"CURL_STUB_LOG="+curlLog,
+		"CURL_STUB_SDK_LINE="+operatorSDKPinLine,
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	run := makeKindRun{err: cmd.Run(), stdout: stdout.String(), stderr: stderr.String()}
+
+	var exitErr *exec.ExitError
+	if run.err != nil && !errors.As(run.err, &exitErr) {
+		t.Fatalf("running make: %v", run.err)
+	}
+	if body, err := os.ReadFile(curlLog); err == nil {
+		for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+			fields := strings.SplitN(line, "\t", 3)
+			if len(fields) == 3 {
+				run.curlCalls = append(run.curlCalls, curlCall{out: fields[0], url: fields[1], found: fields[2]})
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("reading curl log: %v", err)
+	}
+	return run
+}
+
+func TestMakefileOperatorSDKLocalBin(t *testing.T) {
+	const (
+		sdkBinName        = "operator-sdk"
+		sdkDownloadPrefix = "https://github.com/operator-framework/operator-sdk/releases/download/v1.42.3/operator-sdk_"
+	)
+
+	t.Run("downloads into LOCALBIN when missing", func(t *testing.T) {
+		c := newKindCheckout(t)
+		target := filepath.Join(c.localbin, sdkBinName)
+		run := runMakeOperatorSDK(t, c, target)
+		if run.err != nil {
+			t.Fatalf("make operator-sdk failed: %v\n%s%s", run.err, run.stdout, run.stderr)
+		}
+		if len(run.curlCalls) != 1 || !strings.HasPrefix(run.curlCalls[0].url, sdkDownloadPrefix) {
+			t.Fatalf("curl calls = %q, want one download of %s*", run.curlCalls, sdkDownloadPrefix)
+		}
+		info, err := os.Stat(target)
+		if err != nil || info.Mode()&0o111 == 0 {
+			t.Fatalf("installed operator-sdk missing or not executable: err=%v", err)
+		}
+	})
+
+	t.Run("skips download when pinned version already present", func(t *testing.T) {
+		c := newKindCheckout(t)
+		target := filepath.Join(c.localbin, sdkBinName)
+		writeFile(t, target, "#!/bin/sh\necho '"+operatorSDKPinLine+"'\n")
+		if err := os.Chmod(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run := runMakeOperatorSDK(t, c, target)
+		if run.err != nil || len(run.curlCalls) != 0 {
+			t.Fatalf("expected no-op with 0 curl calls, got err=%v calls=%q", run.err, run.curlCalls)
+		}
+	})
+
+	t.Run("redownloads when existing binary reports substring version v1.42.30", func(t *testing.T) {
+		c := newKindCheckout(t)
+		target := filepath.Join(c.localbin, sdkBinName)
+		writeFile(t, target, "#!/bin/sh\necho 'operator-sdk version: \"v1.42.30\"'\n")
+		if err := os.Chmod(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run := runMakeOperatorSDK(t, c, target)
+		if run.err != nil || len(run.curlCalls) != 1 {
+			t.Fatalf("expected redownload for v1.42.30 substring mismatch, got err=%v calls=%q", run.err, run.curlCalls)
+		}
+	})
+}
+
+func TestMakefileOperatorSDKExternalOverride(t *testing.T) {
+	t.Run("warns on version mismatch without downloading", func(t *testing.T) {
+		c := newKindCheckout(t)
+		ext := filepath.Join(t.TempDir(), "custom-sdk")
+		writeFile(t, ext, "#!/bin/sh\necho 'operator-sdk version: \"v1.41.0\"'\n")
+		if err := os.Chmod(ext, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run := runMakeOperatorSDK(t, c, ext)
+		if run.err != nil || len(run.curlCalls) != 0 || !strings.Contains(run.stdout, "does not report the pinned") {
+			t.Fatalf("expected warning without download, got err=%v calls=%q out=%q", run.err, run.curlCalls, run.stdout)
+		}
+	})
+
+	t.Run("fails when missing", func(t *testing.T) {
+		c := newKindCheckout(t)
+		ext := filepath.Join(t.TempDir(), "missing-sdk")
+		run := runMakeOperatorSDK(t, c, ext)
+		if run.err == nil || len(run.curlCalls) != 0 {
+			t.Fatalf("expected error without download for missing external override, got err=%v calls=%q", run.err, run.curlCalls)
+		}
+	})
 }

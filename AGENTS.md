@@ -34,7 +34,7 @@ The Makefile works from a checkout path containing a space; keep recipes that wa
 | `make error-util` | Assign codes to new error placeholders and bump `next_error_code` in `helpers/component_info.json`. |
 | `make run` / `make install` / `make deploy` | Run the manager locally against the current kube-context / install CRDs / deploy the operator into the cluster. |
 | `make integration-tests` | Full kind e2e cycle: build image, load into kind, deploy, assert Broker/MeshSync become ready. Needs Docker + kind. |
-| `make bundle` | Regenerate and validate the OLM bundle (needs `operator-sdk` on `PATH`). |
+| `make bundle` | Regenerate and validate the OLM bundle (installs pinned `operator-sdk` into `./bin`). |
 
 ## Architecture
 
