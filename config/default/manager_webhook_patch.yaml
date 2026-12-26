@@ -8,6 +8,15 @@ spec:
     spec:
       containers:
       - name: manager
+        # These CRDs declare conversion strategy Webhook, so the webhook is
+        # required here: state it, so a Secret that lacks tls.crt or tls.key
+        # exits with a structured error. With the variable unset, a Secret
+        # that holds neither file would let the manager run without the
+        # webhook, with only a warning in its log. Without the Secret itself
+        # the pod does not start at all: the cert volume below is not optional.
+        env:
+        - name: ENABLE_WEBHOOKS
+          value: "true"
         ports:
         - containerPort: 9443
           name: webhook-server

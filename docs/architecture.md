@@ -76,8 +76,45 @@ and envtest specs check server-side dry runs are refused in both versions.
 via JSON (`api/v1alpha1/conversion.go`) - the two schemas are currently
 field-identical, so this is a lossless copy; when they diverge, replace the
 round-trip with explicit field mapping. `cmd/main.go` registers the conversion
-webhook for both `Broker` and `MeshSync`; the CRDs declare `strategy: Webhook`,
-so the webhook must be running for either version to be served.
+webhook for both `Broker` and `MeshSync` when it is enabled. Where the CRDs
+declare `strategy: Webhook` (the `config/default` kustomize deployment and the
+OLM bundle) the webhook must be running for either version to be served; the
+Helm chart ships the CRDs with strategy `None` and needs no webhook.
+
+#### `ENABLE_WEBHOOKS`
+
+Whether the manager serves the conversion webhooks is decided once at startup
+by `resolveWebhookEnablement` (`cmd/webhook.go`), against the certificate
+location in `webhookServerOptions`. `main` builds those options once and
+passes the same value to the check and to the webhook server, so the two
+cannot disagree about the path
+(`<os.TempDir()>/k8s-webhook-server/serving-certs/{tls.crt,tls.key}`,
+controller-runtime's default, pinned by a test).
+
+| `ENABLE_WEBHOOKS` | Serving certificate | Result |
+|---|---|---|
+| `true` (any `strconv.ParseBool` true form) | cert and key present | Webhooks served. |
+| `true` | either file absent | Exit with MeshKit error `1027`. Explicitly enabled without a certificate is a misconfiguration. |
+| `false` (any false form) | not inspected | Webhooks not served; a plain `Conversion webhooks disabled` info line is logged, since this is the chosen setting. |
+| unset or empty | cert and key present | Webhooks served. |
+| unset or empty | both absent | Webhooks not served; a `WARNING: conversion webhooks disabled` line is logged with the reason and the directory. |
+| unset or empty | only one present | Exit with MeshKit error `1028` (a broken mount, not an absent one). |
+| anything else | not inspected | Exit with MeshKit error `1026`. |
+
+A certificate path that exists but cannot be inspected, is a directory or
+another kind of non-regular file, is an empty file (a Secret that is not fully
+synced), or cannot be opened by the manager's user (a Secret mounted with a
+mode that user may not read) exits with `1029` in every mode that inspects it.
+
+The unset row is the fail-safe one. Operator Helm charts older than `v1.0.51`
+set no `ENABLE_WEBHOOKS`, mount no certificate, and pull the moving
+`stable-latest` image; while the image defaulted the webhooks **on**, every
+newly published image crash-looped those clusters on `open
+/tmp/k8s-webhook-server/serving-certs/tls.crt: no such file or directory`
+(meshery/meshery#22555). Those charts install the CRDs with strategy `None`, so
+running without the webhook is correct for them. Every deployment that
+*needs* the webhook states `ENABLE_WEBHOOKS=true`: `config/default` sets it in
+`manager_webhook_patch.yaml`, and the chart sets it from `webhook.enabled`.
 
 ## Controllers (`controllers/`)
 

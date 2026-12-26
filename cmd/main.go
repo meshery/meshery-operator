@@ -25,6 +25,7 @@ import (
 	mesheryv1alpha2 "github.com/meshery/meshery-operator/api/v1alpha2"
 	"github.com/meshery/meshery-operator/controllers"
 	meshsyncpackage "github.com/meshery/meshery-operator/pkg/meshsync"
+	meshkiterrors "github.com/meshery/meshkit/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -79,7 +80,7 @@ func resolveLeaderElectionNamespace(flagNamespace string) string {
 	return strings.TrimSpace(flagNamespace)
 }
 
-func newManagerOptions(cfg managerConfig, leaderElectionNamespace string) ctrl.Options {
+func newManagerOptions(cfg managerConfig, leaderElectionNamespace string, webhookOpts webhook.Options) ctrl.Options {
 	return ctrl.Options{
 		Scheme: scheme,
 		Metrics: server.Options{
@@ -92,12 +93,27 @@ func newManagerOptions(cfg managerConfig, leaderElectionNamespace string) ctrl.O
 			FilterProvider: filters.WithAuthenticationAndAuthorization,
 		},
 		HealthProbeBindAddress: cfg.probeAddr,
-		WebhookServer: webhook.NewServer(webhook.Options{
-			Port: 9443,
-		}),
+		// The options resolveWebhookEnablement checked, passed in rather than
+		// built again, so the server loads the certificate the check inspected.
+		WebhookServer:           webhook.NewServer(webhookOpts),
 		LeaderElection:          cfg.enableLeaderElection,
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: leaderElectionNamespace,
+	}
+}
+
+// logWebhookEnablement writes the startup line for the webhook decision. The
+// WARNING is only for webhooks that are off because no serving certificate is
+// mounted; ENABLE_WEBHOOKS=false, the Helm chart's default, gets a plain line.
+func logWebhookEnablement(webhooks webhookEnablement, certDir string) {
+	switch {
+	case webhooks.Enabled:
+		setupLog.Info("Conversion webhooks enabled", "reason", webhooks.Reason, "certDir", certDir)
+	case webhooks.Warn:
+		setupLog.Info("WARNING: conversion webhooks disabled; the manager runs without them",
+			"reason", webhooks.Reason, "certDir", certDir)
+	default:
+		setupLog.Info("Conversion webhooks disabled", "reason", webhooks.Reason)
 	}
 }
 
@@ -116,7 +132,19 @@ func main() {
 
 	leaderElectionNamespace := resolveLeaderElectionNamespace(cfg.namespace)
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), newManagerOptions(cfg, leaderElectionNamespace))
+	// Decide before building the manager whether to serve the v1alpha1 <->
+	// v1alpha2 conversion webhooks, so a misconfiguration exits here with a
+	// structured error rather than inside mgr.Start. The decision and the
+	// webhook server read the same options, hence the same certificate path.
+	webhookOpts := webhookServerOptions()
+	webhooks, err := resolveWebhookEnablement(os.Getenv(enableWebhooksEnv), webhookOpts)
+	if err != nil {
+		setupLog.Error(err, "unable to configure the conversion webhooks", "code", meshkiterrors.GetCode(err))
+		os.Exit(1)
+	}
+	logWebhookEnablement(webhooks, webhookOpts.CertDir)
+
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), newManagerOptions(cfg, leaderElectionNamespace, webhookOpts))
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
@@ -167,10 +195,11 @@ func main() {
 	}
 
 	// Register the conversion webhook for the v1alpha2 hub so the served
-	// v1alpha1 CRs round-trip through the /convert endpoint. Gated by
-	// ENABLE_WEBHOOKS so `make run` (no serving certs) can opt out; in-cluster it
-	// is required because the CRDs declare conversion strategy Webhook.
-	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+	// v1alpha1 CRs round-trip through the /convert endpoint. Required when the
+	// CRDs declare conversion strategy Webhook (config/default); the Helm chart's
+	// CRDs use strategy None and need none. resolveWebhookEnablement owns the
+	// ENABLE_WEBHOOKS contract.
+	if webhooks.Enabled {
 		if err = ctrl.NewWebhookManagedBy(mgr, &mesheryv1alpha2.Broker{}).Complete(); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "Broker")
 			os.Exit(1)

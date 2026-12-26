@@ -204,12 +204,15 @@ test: manifests generate fmt vet test-env ## Run tests.
 ##@ Build
 
 .PHONY: build
+# build, run and the Dockerfile compile the ./cmd PACKAGE, never the file
+# cmd/main.go: naming a file compiles that file alone, so any helper beside it
+# (cmd/webhook.go, cmd/error.go) is an undefined symbol.
 build: generate fmt vet manifests ## Build manager binary.
-	go build -o bin/manager cmd/main.go
+	go build -o bin/manager ./cmd
 
 .PHONY: run
-run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+run: manifests generate fmt vet ## Run a controller from your host (conversion webhooks off unless a serving cert is present; see docs/architecture.md).
+	go run ./cmd
 
 # If you wish built the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64 ). However, you must enable docker buildKit for it.
