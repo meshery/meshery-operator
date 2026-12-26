@@ -171,7 +171,12 @@ jobs:
               created_at=$(sed -n 's/^    createdAt: //p' bundle/manifests/meshery-operator.clusterserviceversion.yaml)
               echo "value=${created_at}" >> "$GITHUB_OUTPUT"
           - name: Regenerate and validate OLM bundle
-            run: make bundle
+            run: |
+              # Remove generated CRD/manifest copies (preserving the CSV, which
+              # make bundle updates in place) so obsolete committed files surface
+              # as deletions in the drift check below.
+              find bundle/manifests -maxdepth 1 -type f ! -name 'meshery-operator.clusterserviceversion.yaml' -delete
+              make bundle
           - name: Verify no bundle drift
             env:
               COMMITTED_CREATED_AT: ${{ steps.created-at.outputs.value }}
@@ -189,7 +194,10 @@ jobs:
               open(p, "w", encoding="utf-8").write(text)
               '
               fi
-              if ! git diff --exit-code; then
+              # Check both tracked diffs and untracked files (bin/ is gitignored).
+              if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+                git diff
+                git status --short
                 echo "::error::OLM bundle files are out of date. Run 'make bundle' and commit the result."
                 exit 1
               fi

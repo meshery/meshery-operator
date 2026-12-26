@@ -386,7 +386,7 @@ operator-sdk: ## Download operator-sdk locally (bin/) for the current OS/ARCH if
 	bindir=$$(cd "$(LOCALBIN)" && pwd -P) ;\
 	sdkdir=$$(cd "$$(dirname "$(OPERATOR_SDK)")" 2>/dev/null && pwd -P) || sdkdir= ;\
 	if [ "$$sdkdir" = "$$bindir" ]; then \
-		if [ ! -x "$(OPERATOR_SDK)" ] || ! "$(OPERATOR_SDK)" version 2>/dev/null | grep -qF "$(OPERATOR_SDK_VERSION)"; then \
+		if [ ! -x "$(OPERATOR_SDK)" ] || ! "$(OPERATOR_SDK)" version 2>/dev/null | grep -qwF "$(OPERATOR_SDK_VERSION)"; then \
 			if [ -d "$(OPERATOR_SDK)" ]; then \
 				echo "$(OPERATOR_SDK) is a directory; remove it to install operator-sdk $(OPERATOR_SDK_VERSION)" >&2 ;\
 				exit 1 ;\
@@ -407,7 +407,7 @@ operator-sdk: ## Download operator-sdk locally (bin/) for the current OS/ARCH if
 			echo "$(OPERATOR_SDK) is outside $(LOCALBIN) and is not an executable file; fix the override, or unset it to install operator-sdk $(OPERATOR_SDK_VERSION)" >&2 ;\
 			exit 1 ;\
 		fi ;\
-		"$(OPERATOR_SDK)" version 2>/dev/null | grep -qF "$(OPERATOR_SDK_VERSION)" || \
+		"$(OPERATOR_SDK)" version 2>/dev/null | grep -qwF "$(OPERATOR_SDK_VERSION)" || \
 			echo "Using $(OPERATOR_SDK) as supplied; it does not report the pinned $(OPERATOR_SDK_VERSION)" ;\
 	fi ;\
 	}

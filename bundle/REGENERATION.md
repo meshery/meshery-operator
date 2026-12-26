@@ -19,8 +19,8 @@ Requires `operator-sdk` (`v1.42.3`), which `Makefile` installs into `./bin` on
 demand (and CI's `bundle-drift` job runs on every PR):
 
 ```bash
-make bundle                    # regenerates from config/ at the committed CSV version
-operator-sdk bundle validate ./bundle
+make bundle                              # regenerates from config/ and validates ./bundle
+./bin/operator-sdk bundle validate ./bundle
 ```
 
 The Makefile's `VERSION` default *is* the committed CSV version, so a bare
