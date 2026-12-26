@@ -223,18 +223,27 @@ assert_networking_reconfiguration() {
   echo "✅ Service reconfigured in place (same UID) — no recreation."
 }
 
-# Verify the operator acquired its leader-election Lease in $OPERATOR_NAMESPACE.
+# Verify the operator acquired its leader-election Lease in $OPERATOR_NAMESPACE
+# and that holderIdentity matches a currently Running operator pod.
 assert_leader_election() {
   echo "🔍 Asserting operator leader-election Lease..."
-  local holder
-  holder=$(kubectl --namespace "$OPERATOR_NAMESPACE" get lease meshery-operator-leader.meshery.io \
-    -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
-  if [ -z "$holder" ]; then
-    echo "❌ Leader-election Lease 'meshery-operator-leader.meshery.io' has no holderIdentity"
-    kubectl --namespace "$OPERATOR_NAMESPACE" get leases -o yaml || true
-    exit 1
-  fi
-  echo "✅ Operator holds leader-election Lease (holderIdentity=$holder)"
+  local timeout=60 holder="" holder_pod="" running_pods=""
+  while [ $timeout -gt 0 ]; do
+    holder=$(kubectl --namespace "$OPERATOR_NAMESPACE" get lease meshery-operator-leader.meshery.io \
+      -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+    holder_pod=${holder%%_*}
+    running_pods=$(kubectl --namespace "$OPERATOR_NAMESPACE" get pods -l app=meshery,component=operator \
+      --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
+    if [ -n "$holder_pod" ] && printf '%s\n' "$running_pods" | tr ' ' '\n' | grep -qx "$holder_pod"; then
+      echo "✅ Operator holds leader-election Lease (holderIdentity=$holder)"
+      return 0
+    fi
+    sleep 3
+    timeout=$((timeout - 3))
+  done
+  echo "❌ Leader-election Lease 'meshery-operator-leader.meshery.io' not held by a Running operator pod (holderIdentity=$holder, running=$running_pods)"
+  kubectl --namespace "$OPERATOR_NAMESPACE" get leases -o yaml || true
+  exit 1
 }
 
 # Verify in-place reconfiguration to LoadBalancer (with pending ingress -> empty
@@ -278,7 +287,13 @@ assert_loadbalancer_reconfiguration() {
   while [ $timeout -gt 0 ]; do
     svc_type=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.spec.type}' 2>/dev/null)
     if [ "$svc_type" = "ClusterIP" ]; then
-      echo "✅ Service restored to ClusterIP in place"
+      local svc_uid_restored
+      svc_uid_restored=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.metadata.uid}' 2>/dev/null)
+      if [ -n "$svc_uid_before" ] && [ "$svc_uid_before" != "$svc_uid_restored" ]; then
+        echo "❌ Service was recreated (UID changed) on ClusterIP restoration"
+        exit 1
+      fi
+      echo "✅ Service restored to ClusterIP in place (same UID)"
       break
     fi
     sleep 5
@@ -333,7 +348,7 @@ EOF
     exit 1
   fi
 
-  kubectl --namespace "$ns" delete meshsync/e2e-del-meshsync broker/e2e-del-broker
+  kubectl --namespace "$ns" delete --wait=false meshsync/e2e-del-meshsync broker/e2e-del-broker
   kubectl --namespace "$ns" wait --for=delete --timeout=120s \
     meshsync/e2e-del-meshsync broker/e2e-del-broker \
     deployment/e2e-del-meshsync statefulset/meshery-nats service/meshery-nats
