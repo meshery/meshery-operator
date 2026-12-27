@@ -58,10 +58,15 @@ func ReplicaConnzURL(namespace string, ordinal int32) string {
 }
 
 // DefaultConnzQuerier queries NATS /connz over HTTP with a bounded per-request
-// timeout and response size limit.
+// timeout, redirect disabled, and response size limit.
 func DefaultConnzQuerier(httpClient *http.Client) ConnzQuerier {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: connzPerRequestTimeout}
+		httpClient = &http.Client{
+			Timeout: connzPerRequestTimeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	return func(ctx context.Context, url string) (int32, error) {
 		reqCtx, cancel := context.WithTimeout(ctx, connzPerRequestTimeout)

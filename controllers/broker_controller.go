@@ -197,8 +197,9 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 	}
 	if !rolloutComplete {
 		r.reconcileBrokerConnections(ctx, log, baseResource)
-		// The owned StatefulSet's status updates will trigger reconciliation.
-		return ctrl.Result{}, nil
+		// Keep refreshing status.connections on the poll interval even if the
+		// rollout stalls without generating owned-object events.
+		return ctrl.Result{RequeueAfter: connzPollInterval}, nil
 	}
 	cleanupResult, err := r.reconcileBrokerCleanup(ctx, baseResource)
 	r.reconcileBrokerConnections(ctx, log, baseResource)
