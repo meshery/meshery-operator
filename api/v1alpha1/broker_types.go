@@ -143,10 +143,35 @@ type Endpoint struct {
 	External string `json:"external,omitempty" yaml:"external,omitempty"`
 }
 
+// BrokerConnectionSummary summarizes live NATS client connectivity across
+// broker replicas.
+type BrokerConnectionSummary struct {
+	// TotalClients is the sum of active client connections (num_connections)
+	// reported by reachable NATS replicas. This count is only authoritative
+	// when Partial is false; when Partial is true (including when
+	// ReachableReplicas is 0), consumers should treat the total as partial or
+	// unavailable rather than an exact zero.
+	TotalClients int32 `json:"totalClients" yaml:"totalClients"`
+
+	// ReachableReplicas is the number of NATS replicas whose monitoring
+	// endpoint responded.
+	ReachableReplicas int32 `json:"reachableReplicas" yaml:"reachableReplicas"`
+
+	// DesiredReplicas is the expected NATS replica count (spec.size).
+	DesiredReplicas int32 `json:"desiredReplicas" yaml:"desiredReplicas"`
+
+	// Partial is true whenever ReachableReplicas < DesiredReplicas (including 0),
+	// indicating that at least one replica could not be reached and TotalClients
+	// is incomplete or unavailable.
+	// +optional
+	Partial bool `json:"partial,omitempty" yaml:"partial,omitempty"`
+}
+
 // BrokerStatus defines the observed state of Broker
 type BrokerStatus struct {
-	Endpoint   Endpoint           `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
-	Conditions []metav1.Condition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+	Endpoint    Endpoint                 `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	Connections *BrokerConnectionSummary `json:"connections,omitempty" yaml:"connections,omitempty"`
+	Conditions  []metav1.Condition       `json:"conditions,omitempty" yaml:"conditions,omitempty"`
 }
 
 // Broker is the Schema for the brokers API

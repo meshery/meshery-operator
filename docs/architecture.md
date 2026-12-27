@@ -26,8 +26,9 @@ Meshery Server ──(installs & manages via pkg/client typed clientset)──�
 
 - **`Broker`** (`brokers.meshery.io`) - a NATS message broker. Spec carries
   `Size`, `Version` (the NATS image tag), and a `Service` block for network
-  exposure; `Status` carries `Endpoint{Internal,External}` and typed
-  `Conditions`.
+  exposure; `Status` carries `Endpoint{Internal,External}`, an optional
+  `Connections` summary (`totalClients`, `reachableReplicas`, `desiredReplicas`,
+  `partial`) polled non-blockingly from NATS `/connz`, and typed `Conditions`.
 - **`MeshSync`** (`meshsyncs.meshery.io`) - the cluster-state synchronizer. Spec
   carries `Size`, `Version`, a `Broker` reference (native or custom URL),
   `WatchList`, and an optional `TierConfig` (mode and per-infra enable/disable

@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -44,11 +45,12 @@ import (
 // BrokerReconciler reconciles a Broker object
 type BrokerReconciler struct {
 	client.Client
-	KubeConfig *rest.Config
-	Clientset  *kubernetes.Clientset
-	Scheme     *runtime.Scheme
-	Recorder   record.EventRecorder
-	Log        logr.Logger
+	KubeConfig   *rest.Config
+	Clientset    *kubernetes.Clientset
+	Scheme       *runtime.Scheme
+	Recorder     record.EventRecorder
+	Log          logr.Logger
+	ConnzQuerier brokerpackage.ConnzQuerier
 }
 
 const (
@@ -59,6 +61,9 @@ const (
 	// broker-owned objects. It must not change across releases, or the API
 	// server would treat previously-applied fields as orphaned.
 	brokerFieldManager = "meshery-operator-broker"
+	// connzPollInterval controls how often BrokerReconciler refreshes
+	// Broker.Status.Connections from the NATS /connz monitoring endpoints.
+	connzPollInterval = 30 * time.Second
 )
 
 // +kubebuilder:rbac:groups=meshery.io,resources=brokers,verbs=get;list;watch;create;update;patch;delete
@@ -192,7 +197,12 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 		// The owned StatefulSet's status updates will trigger reconciliation.
 		return ctrl.Result{}, nil
 	}
-	return r.reconcileBrokerCleanup(ctx, baseResource)
+	cleanupResult, err := r.reconcileBrokerCleanup(ctx, baseResource)
+	if err != nil || cleanupResult.RequeueAfter > 0 {
+		return cleanupResult, err
+	}
+	r.reconcileBrokerConnections(ctx, log, baseResource)
+	return ctrl.Result{RequeueAfter: connzPollInterval}, nil
 }
 
 // reconcileBrokerCleanup schedules migration retries and reports cleanup failures in Broker status.
@@ -307,6 +317,33 @@ func (r *BrokerReconciler) patchBrokerStatus(ctx context.Context, log logr.Logge
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// reconcileBrokerConnections polls the NATS monitoring /connz endpoints and
+// updates Broker.Status.Connections only when the summary changes. Polling and
+// status-patch errors are non-fatal so transient /connz issues never block
+// reconciliation or flap Ready/Processing conditions.
+func (r *BrokerReconciler) reconcileBrokerConnections(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) {
+	summary := brokerpackage.CollectConnections(ctx, baseResource.Namespace, baseResource.Spec.Size, r.ConnzQuerier)
+	if brokerpackage.ConnectionSummariesEqual(baseResource.Status.Connections, summary) {
+		return
+	}
+
+	patchPayload, err := json.Marshal(map[string]any{
+		"status": map[string]any{
+			"connections": summary,
+		},
+	})
+	if err != nil {
+		log.V(1).Error(err, "Unable to marshal broker connection summary patch")
+		return
+	}
+
+	if err := r.Status().Patch(ctx, baseResource, client.RawPatch(types.MergePatchType, patchPayload)); err != nil {
+		log.V(1).Error(err, "Unable to patch broker connection summary")
+		return
+	}
+	baseResource.Status.Connections = summary
 }
 
 // updateStatusCondition updates the status condition and handles conflicts gracefully

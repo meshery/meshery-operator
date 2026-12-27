@@ -17,8 +17,13 @@ limitations under the License.
 package broker
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	mesheryv1alpha1 "github.com/meshery/meshery-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -112,6 +117,131 @@ func TestDeriveEndpoint(t *testing.T) {
 			}
 			if pending != tc.wantPending {
 				t.Errorf("pending = %v, want %v", pending, tc.wantPending)
+			}
+		})
+	}
+}
+
+func TestDefaultConnzQuerier(t *testing.T) {
+	t.Run("valid num_connections", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"num_connections": 7}`))
+		}))
+		defer srv.Close()
+
+		got, err := DefaultConnzQuerier(srv.Client())(context.Background(), srv.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != 7 {
+			t.Fatalf("got %d, want 7", got)
+		}
+	})
+
+	t.Run("non-200 status", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		if _, err := DefaultConnzQuerier(srv.Client())(context.Background(), srv.URL); err == nil {
+			t.Fatal("expected error for non-200 status")
+		}
+	})
+
+	t.Run("invalid JSON", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{invalid`))
+		}))
+		defer srv.Close()
+
+		if _, err := DefaultConnzQuerier(srv.Client())(context.Background(), srv.URL); err == nil {
+			t.Fatal("expected error for invalid JSON")
+		}
+	})
+}
+
+func TestCollectConnections(t *testing.T) {
+	cases := []struct {
+		querier         ConnzQuerier
+		want            mesheryv1alpha1.BrokerConnectionSummary
+		name            string
+		desiredReplicas int32
+	}{
+		{
+			name:            "single replica reachable",
+			desiredReplicas: 1,
+			querier: func(_ context.Context, url string) (int32, error) {
+				if url != ReplicaConnzURL(mesheryName, 0) {
+					t.Errorf("unexpected URL: %s", url)
+				}
+				return 4, nil
+			},
+			want: mesheryv1alpha1.BrokerConnectionSummary{
+				TotalClients:      4,
+				ReachableReplicas: 1,
+				DesiredReplicas:   1,
+				Partial:           false,
+			},
+		},
+		{
+			name:            "clustered all reachable",
+			desiredReplicas: 3,
+			querier: func(_ context.Context, url string) (int32, error) {
+				switch {
+				case strings.Contains(url, "-0."):
+					return 2, nil
+				case strings.Contains(url, "-1."):
+					return 3, nil
+				default:
+					return 1, nil
+				}
+			},
+			want: mesheryv1alpha1.BrokerConnectionSummary{
+				TotalClients:      6,
+				ReachableReplicas: 3,
+				DesiredReplicas:   3,
+				Partial:           false,
+			},
+		},
+		{
+			name:            "clustered partial failure",
+			desiredReplicas: 3,
+			querier: func(_ context.Context, url string) (int32, error) {
+				if strings.Contains(url, "-1.") {
+					return 0, ErrBrokerConnzQuery("timeout")
+				}
+				return 2, nil
+			},
+			want: mesheryv1alpha1.BrokerConnectionSummary{
+				TotalClients:      4,
+				ReachableReplicas: 2,
+				DesiredReplicas:   3,
+				Partial:           true,
+			},
+		},
+		{
+			name:            "total failure marks partial true",
+			desiredReplicas: 2,
+			querier: func(_ context.Context, _ string) (int32, error) {
+				return 0, ErrBrokerConnzQuery("connection refused")
+			},
+			want: mesheryv1alpha1.BrokerConnectionSummary{
+				TotalClients:      0,
+				ReachableReplicas: 0,
+				DesiredReplicas:   2,
+				Partial:           true,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CollectConnections(context.Background(), mesheryName, tc.desiredReplicas, tc.querier)
+			if !ConnectionSummariesEqual(got, &tc.want) {
+				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 		})
 	}

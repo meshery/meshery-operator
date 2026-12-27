@@ -28,6 +28,7 @@ const (
 	ErrBrokerReplicasNotReadyCode = "1014"
 	ErrBrokerConditionFalseCode   = "1015"
 	ErrGettingBrokerEndpointCode  = "1016"
+	ErrBrokerConnzQueryCode       = "1026"
 )
 
 // ErrGettingBrokerResource is returned when a broker-owned resource cannot be fetched.
@@ -65,4 +66,13 @@ func ErrBrokerConditionFalse(reason string) error {
 		[]string{reason},
 		[]string{"A required status condition on the broker workload reports False"},
 		[]string{"Inspect the broker status conditions for the reported reason"})
+}
+
+// ErrBrokerConnzQuery is returned when querying a NATS replica /connz endpoint fails.
+func ErrBrokerConnzQuery(reason string) error {
+	return meshkiterrors.New(ErrBrokerConnzQueryCode, meshkiterrors.Alert,
+		[]string{"Unable to query NATS /connz monitoring endpoint"},
+		[]string{reason},
+		[]string{"The NATS pod monitoring port may be unreachable or returned an invalid payload"},
+		[]string{"Verify the NATS pod is running and exposing port 8222; the controller will retry on the next poll interval"})
 }

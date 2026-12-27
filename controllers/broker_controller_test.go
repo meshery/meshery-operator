@@ -1280,3 +1280,116 @@ func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileBrokerConnections(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	tests := []struct {
+		initial     *v1alpha1.BrokerConnectionSummary
+		querier     brokerpackage.ConnzQuerier
+		want        v1alpha1.BrokerConnectionSummary
+		name        string
+		size        int32
+		wantPatches int
+	}{
+		{
+			name: "updates status on first poll",
+			size: 3,
+			querier: func(_ context.Context, _ string) (int32, error) {
+				return 2, nil
+			},
+			want: v1alpha1.BrokerConnectionSummary{
+				TotalClients:      6,
+				ReachableReplicas: 3,
+				DesiredReplicas:   3,
+				Partial:           false,
+			},
+			wantPatches: 1,
+		},
+		{
+			name: "skips status patch when summary is unchanged",
+			size: 2,
+			initial: &v1alpha1.BrokerConnectionSummary{
+				TotalClients:      4,
+				ReachableReplicas: 2,
+				DesiredReplicas:   2,
+				Partial:           false,
+			},
+			querier: func(_ context.Context, _ string) (int32, error) {
+				return 2, nil
+			},
+			want: v1alpha1.BrokerConnectionSummary{
+				TotalClients:      4,
+				ReachableReplicas: 2,
+				DesiredReplicas:   2,
+				Partial:           false,
+			},
+			wantPatches: 0,
+		},
+		{
+			name: "records partial true when all replicas are unreachable",
+			size: 2,
+			querier: func(_ context.Context, _ string) (int32, error) {
+				return 0, brokerpackage.ErrBrokerConnzQuery("dial tcp timeout")
+			},
+			want: v1alpha1.BrokerConnectionSummary{
+				TotalClients:      0,
+				ReachableReplicas: 0,
+				DesiredReplicas:   2,
+				Partial:           true,
+			},
+			wantPatches: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+				Spec: v1alpha1.BrokerSpec{Size: tc.size},
+				Status: v1alpha1.BrokerStatus{
+					Connections: tc.initial,
+					Conditions: []metav1.Condition{
+						{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Reconciled"},
+					},
+				},
+			}
+
+			patchCalls := 0
+			c := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(broker).
+				WithStatusSubresource(broker).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, cl client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						patchCalls++
+						return cl.Status().Patch(ctx, obj, patch, opts...)
+					},
+				}).
+				Build()
+
+			r := &BrokerReconciler{
+				Client:       c,
+				Scheme:       scheme,
+				Log:          logr.Discard(),
+				ConnzQuerier: tc.querier,
+			}
+
+			r.reconcileBrokerConnections(context.Background(), logr.Discard(), broker)
+
+			if patchCalls != tc.wantPatches {
+				t.Errorf("status patch calls = %d, want %d", patchCalls, tc.wantPatches)
+			}
+			if !brokerpackage.ConnectionSummariesEqual(broker.Status.Connections, &tc.want) {
+				t.Errorf("Connections = %+v, want %+v", broker.Status.Connections, &tc.want)
+			}
+			readyCond := meta.FindStatusCondition(broker.Status.Conditions, "Ready")
+			if readyCond == nil || readyCond.Status != metav1.ConditionTrue {
+				t.Errorf("Ready condition was unexpectedly altered: %+v", readyCond)
+			}
+		})
+	}
+}
