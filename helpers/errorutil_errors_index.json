@@ -407,6 +407,23 @@
       "suggestedRemediation": [
         "Wait for the Broker controller to generate/repair the token, or recreate the meshery-nats-auth Secret with a valid token"
       ]
+    },
+    {
+      "code": "meshery-operator-1026",
+      "moniker": "ErrBrokerConnzQueryCode",
+      "component": {
+        "name": "meshery-operator",
+        "type": "component"
+      },
+      "numericCode": "1026",
+      "severity": "alert",
+      "shortDescription": "Unable to query NATS /connz monitoring endpoint",
+      "probableCause": [
+        "The NATS pod monitoring port may be unreachable or returned an invalid payload"
+      ],
+      "suggestedRemediation": [
+        "Verify the NATS pod is running and exposing port 8222; the controller will retry on the next poll interval"
+      ]
     }
   ],
   "schemaVersion": 2
