@@ -123,7 +123,23 @@ func TestDeriveEndpoint(t *testing.T) {
 }
 
 func TestDefaultConnzQuerier(t *testing.T) {
-	t.Run("valid num_connections", func(t *testing.T) {
+	t.Run("prefers total over paginated num_connections", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"total": 1500, "num_connections": 1024}`))
+		}))
+		defer srv.Close()
+
+		got, err := DefaultConnzQuerier(srv.Client())(context.Background(), srv.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != 1500 {
+			t.Fatalf("got %d, want 1500", got)
+		}
+	})
+
+	t.Run("falls back to num_connections when total is omitted", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"num_connections": 7}`))
@@ -136,6 +152,18 @@ func TestDefaultConnzQuerier(t *testing.T) {
 		}
 		if got != 7 {
 			t.Fatalf("got %d, want 7", got)
+		}
+	})
+
+	t.Run("rejects missing total and num_connections", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+
+		if _, err := DefaultConnzQuerier(srv.Client())(context.Background(), srv.URL); err == nil {
+			t.Fatal("expected error when both total and num_connections are missing")
 		}
 	})
 
@@ -166,8 +194,8 @@ func TestDefaultConnzQuerier(t *testing.T) {
 func TestCollectConnections(t *testing.T) {
 	cases := []struct {
 		querier         ConnzQuerier
-		want            mesheryv1alpha1.BrokerConnectionSummary
 		name            string
+		want            mesheryv1alpha1.BrokerConnectionSummary
 		desiredReplicas int32
 	}{
 		{

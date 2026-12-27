@@ -29,11 +29,11 @@ import (
 )
 
 const (
-	monitorPort           = 8222
-	connzPath             = "/connz"
+	monitorPort            = 8222
+	connzPath              = "/connz"
 	connzPerRequestTimeout = 2 * time.Second
-	connzPollTimeout      = 3 * time.Second
-	maxConnzResponseBytes = 1 << 20
+	connzPollTimeout       = 3 * time.Second
+	maxConnzResponseBytes  = 1 << 20
 )
 
 // ConnzQuerier fetches the active client count (num_connections) from a single
@@ -41,7 +41,8 @@ const (
 type ConnzQuerier func(ctx context.Context, url string) (int32, error)
 
 type connzPayload struct {
-	NumConnections int32 `json:"num_connections"`
+	Total          *int32 `json:"total"`
+	NumConnections *int32 `json:"num_connections"`
 }
 
 type replicaConnzResult struct {
@@ -87,10 +88,19 @@ func DefaultConnzQuerier(httpClient *http.Client) ConnzQuerier {
 		if err := json.NewDecoder(io.LimitReader(resp.Body, maxConnzResponseBytes)).Decode(&payload); err != nil {
 			return 0, ErrBrokerConnzQuery(err.Error())
 		}
-		if payload.NumConnections < 0 {
-			return 0, ErrBrokerConnzQuery(fmt.Sprintf("negative num_connections: %d", payload.NumConnections))
+		var count int32
+		switch {
+		case payload.Total != nil:
+			count = *payload.Total
+		case payload.NumConnections != nil:
+			count = *payload.NumConnections
+		default:
+			return 0, ErrBrokerConnzQuery("missing total and num_connections in /connz response")
 		}
-		return payload.NumConnections, nil
+		if count < 0 {
+			return 0, ErrBrokerConnzQuery(fmt.Sprintf("negative client count: %d", count))
+		}
+		return count, nil
 	}
 }
 

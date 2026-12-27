@@ -49,8 +49,8 @@ type BrokerReconciler struct {
 	Clientset    *kubernetes.Clientset
 	Scheme       *runtime.Scheme
 	Recorder     record.EventRecorder
-	Log          logr.Logger
 	ConnzQuerier brokerpackage.ConnzQuerier
+	Log          logr.Logger
 }
 
 const (
@@ -170,13 +170,15 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 		return ctrl.Result{}, err
 	}
 
-	// Check broker health
+	// Check broker health; still refresh connection summary so partial outages
+	// do not leave stale reachableReplicas / partial:false in Broker status.
 	if retryAfter, healthErr := r.checkBrokerHealthStatus(ctx, baseResource); healthErr != nil {
+		r.reconcileBrokerConnections(ctx, log, baseResource)
 		return healthCheckResult(log, retryAfter, healthErr)
 	}
 
 	// Get broker endpoint
-	if err := r.getBrokerEndpoint(ctx, log, baseResource); err != nil {
+	if err = r.getBrokerEndpoint(ctx, log, baseResource); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -184,24 +186,25 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 	if !rolloutComplete {
 		status, reason, message = v1.ConditionFalse, "RolloutInProgress", "Waiting for the NATS StatefulSet rollout to complete"
 	}
-	if err := r.updateStatusCondition(ctx, baseResource, "Ready", status, reason, message); err != nil {
+	if err = r.updateStatusCondition(ctx, baseResource, "Ready", status, reason, message); err != nil {
 		log.Error(err, "Failed to update broker Ready condition")
 	}
 
 	// Publish first: MeshSync must see the new endpoint before cleanup waits
 	// for consumer rollouts. Do not prune on a failed/conflicting status patch.
-	if result, err := r.patchBrokerStatus(ctx, log, baseResource); err != nil || result.RequeueAfter > 0 {
-		return result, err
+	if result, patchErr := r.patchBrokerStatus(ctx, log, baseResource); patchErr != nil || result.RequeueAfter > 0 {
+		return result, patchErr
 	}
 	if !rolloutComplete {
+		r.reconcileBrokerConnections(ctx, log, baseResource)
 		// The owned StatefulSet's status updates will trigger reconciliation.
 		return ctrl.Result{}, nil
 	}
 	cleanupResult, err := r.reconcileBrokerCleanup(ctx, baseResource)
+	r.reconcileBrokerConnections(ctx, log, baseResource)
 	if err != nil || cleanupResult.RequeueAfter > 0 {
 		return cleanupResult, err
 	}
-	r.reconcileBrokerConnections(ctx, log, baseResource)
 	return ctrl.Result{RequeueAfter: connzPollInterval}, nil
 }
 
@@ -329,9 +332,17 @@ func (r *BrokerReconciler) reconcileBrokerConnections(ctx context.Context, log l
 		return
 	}
 
+	// Include "partial" explicitly so a recovered poll (partial: true -> false)
+	// clears the stored true value under JSON Merge Patch even when Partial
+	// carries omitempty on the Go struct.
 	patchPayload, err := json.Marshal(map[string]any{
 		"status": map[string]any{
-			"connections": summary,
+			"connections": map[string]any{
+				"totalClients":      summary.TotalClients,
+				"reachableReplicas": summary.ReachableReplicas,
+				"desiredReplicas":   summary.DesiredReplicas,
+				"partial":           summary.Partial,
+			},
 		},
 	})
 	if err != nil {

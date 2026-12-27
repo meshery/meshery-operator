@@ -1287,10 +1287,10 @@ func TestReconcileBrokerConnections(t *testing.T) {
 	tests := []struct {
 		initial     *v1alpha1.BrokerConnectionSummary
 		querier     brokerpackage.ConnzQuerier
-		want        v1alpha1.BrokerConnectionSummary
 		name        string
-		size        int32
+		want        v1alpha1.BrokerConnectionSummary
 		wantPatches int
+		size        int32
 	}{
 		{
 			name: "updates status on first poll",
@@ -1340,6 +1340,26 @@ func TestReconcileBrokerConnections(t *testing.T) {
 			},
 			wantPatches: 1,
 		},
+		{
+			name: "clears partial true on recovery in stored status",
+			size: 2,
+			initial: &v1alpha1.BrokerConnectionSummary{
+				TotalClients:      1,
+				ReachableReplicas: 1,
+				DesiredReplicas:   2,
+				Partial:           true,
+			},
+			querier: func(_ context.Context, _ string) (int32, error) {
+				return 3, nil
+			},
+			want: v1alpha1.BrokerConnectionSummary{
+				TotalClients:      6,
+				ReachableReplicas: 2,
+				DesiredReplicas:   2,
+				Partial:           false,
+			},
+			wantPatches: 1,
+		},
 	}
 
 	for _, tc := range tests {
@@ -1385,6 +1405,13 @@ func TestReconcileBrokerConnections(t *testing.T) {
 			}
 			if !brokerpackage.ConnectionSummariesEqual(broker.Status.Connections, &tc.want) {
 				t.Errorf("Connections = %+v, want %+v", broker.Status.Connections, &tc.want)
+			}
+			stored := &v1alpha1.Broker{}
+			if err := c.Get(context.Background(), types.NamespacedName{Name: testBrokerName, Namespace: testMesheryNamespace}, stored); err != nil {
+				t.Fatalf("failed to re-fetch broker: %v", err)
+			}
+			if !brokerpackage.ConnectionSummariesEqual(stored.Status.Connections, &tc.want) {
+				t.Errorf("stored Connections = %+v, want %+v", stored.Status.Connections, &tc.want)
 			}
 			readyCond := meta.FindStatusCondition(broker.Status.Conditions, "Ready")
 			if readyCond == nil || readyCond.Status != metav1.ConditionTrue {
