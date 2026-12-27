@@ -80,6 +80,80 @@ func TestBrokerConversionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBrokerConnectionsV1Alpha1ToV1Alpha2RoundTrip(t *testing.T) {
+	orig := &Broker{
+		ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testNamespace},
+		Spec:       BrokerSpec{Size: 3},
+		Status: BrokerStatus{
+			Connections: &BrokerConnectionSummary{
+				TotalClients:      5,
+				ReachableReplicas: 2,
+				DesiredReplicas:   3,
+				Partial:           true,
+			},
+		},
+	}
+
+	hub := &v1alpha2.Broker{}
+	if err := orig.ConvertTo(hub); err != nil {
+		t.Fatalf("ConvertTo: %v", err)
+	}
+	if hub.Status.Connections == nil {
+		t.Fatal("hub.Status.Connections is nil after ConvertTo")
+	}
+	if hub.Status.Connections.TotalClients != 5 ||
+		hub.Status.Connections.ReachableReplicas != 2 ||
+		hub.Status.Connections.DesiredReplicas != 3 ||
+		!hub.Status.Connections.Partial {
+		t.Fatalf("unexpected hub.Status.Connections: %+v", hub.Status.Connections)
+	}
+
+	back := &Broker{}
+	if err := back.ConvertFrom(hub); err != nil {
+		t.Fatalf("ConvertFrom: %v", err)
+	}
+	if !reflect.DeepEqual(orig, back) {
+		t.Errorf("round-trip mismatch:\n orig=%+v\n back=%+v", orig, back)
+	}
+}
+
+func TestBrokerConnectionsV1Alpha2ToV1Alpha1RoundTrip(t *testing.T) {
+	orig := &v1alpha2.Broker{
+		ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testNamespace},
+		Spec:       v1alpha2.BrokerSpec{Size: 1},
+		Status: v1alpha2.BrokerStatus{
+			Connections: &v1alpha2.BrokerConnectionSummary{
+				TotalClients:      0,
+				ReachableReplicas: 0,
+				DesiredReplicas:   1,
+				Partial:           true,
+			},
+		},
+	}
+
+	spoke := &Broker{}
+	if err := spoke.ConvertFrom(orig); err != nil {
+		t.Fatalf("ConvertFrom: %v", err)
+	}
+	if spoke.Status.Connections == nil {
+		t.Fatal("spoke.Status.Connections is nil after ConvertFrom")
+	}
+	if spoke.Status.Connections.TotalClients != 0 ||
+		spoke.Status.Connections.ReachableReplicas != 0 ||
+		spoke.Status.Connections.DesiredReplicas != 1 ||
+		!spoke.Status.Connections.Partial {
+		t.Fatalf("unexpected spoke.Status.Connections: %+v", spoke.Status.Connections)
+	}
+
+	back := &v1alpha2.Broker{}
+	if err := spoke.ConvertTo(back); err != nil {
+		t.Fatalf("ConvertTo: %v", err)
+	}
+	if !reflect.DeepEqual(orig, back) {
+		t.Errorf("round-trip mismatch:\n orig=%+v\n back=%+v", orig, back)
+	}
+}
+
 func TestMeshSyncConversionRoundTrip(t *testing.T) {
 	orig := &MeshSync{
 		ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testNamespace},
