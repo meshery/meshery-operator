@@ -20,6 +20,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -123,6 +124,40 @@ func TestDeriveEndpoint(t *testing.T) {
 }
 
 func TestDefaultConnzQuerier(t *testing.T) {
+	t.Run("uses a one-connection page while preserving total", func(t *testing.T) {
+		u, err := url.Parse(ReplicaConnzURL(mesheryName, 0))
+		if err != nil {
+			t.Fatalf("parse replica connz URL: %v", err)
+		}
+
+		var gotRequestURI string
+		largeConnections := strings.Repeat(`{"cid":"`+strings.Repeat("x", 2048)+`"},`, 1024)
+		largeResponse := `{"total":1500,"num_connections":1024,"connections":[` + largeConnections + `{"cid":"last"}]}`
+		if len(largeResponse) <= maxConnzResponseBytes {
+			t.Fatalf("test fixture size = %d, want more than %d", len(largeResponse), maxConnzResponseBytes)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotRequestURI = r.RequestURI
+			if r.URL.Query().Get("limit") != "1" {
+				_, _ = w.Write([]byte(largeResponse))
+				return
+			}
+			_, _ = w.Write([]byte(`{"total":1500,"num_connections":1,"connections":[{"cid":"one"}]}`))
+		}))
+
+		got, err := DefaultConnzQuerier(srv.Client())(context.Background(), srv.URL+u.RequestURI())
+		srv.Close()
+		if err != nil {
+			t.Fatalf("query ReplicaConnzURL response: %v", err)
+		}
+		if got != 1500 {
+			t.Errorf("got %d, want total 1500", got)
+		}
+		if gotRequestURI != u.RequestURI() {
+			t.Errorf("request URI = %q, want %q", gotRequestURI, u.RequestURI())
+		}
+	})
+
 	t.Run("prefers total over paginated num_connections", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -189,6 +224,19 @@ func TestDefaultConnzQuerier(t *testing.T) {
 			t.Fatal("expected error for invalid JSON")
 		}
 	})
+}
+
+func TestReplicaConnzURL(t *testing.T) {
+	u, err := url.Parse(ReplicaConnzURL(mesheryName, 0))
+	if err != nil {
+		t.Fatalf("parse replica connz URL: %v", err)
+	}
+	if u.Path != "/connz" {
+		t.Errorf("path = %q, want %q", u.Path, "/connz")
+	}
+	if got := u.Query().Get("limit"); got != "1" {
+		t.Errorf("limit = %q, want %q", got, "1")
+	}
 }
 
 func TestCollectConnections(t *testing.T) {
