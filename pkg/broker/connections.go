@@ -30,14 +30,14 @@ import (
 
 const (
 	monitorPort            = 8222
-	connzPath              = "/connz"
+	connzPath              = "/connz?limit=1" // NATS limit=0 resets to 1024; one entry keeps the bounded response small.
 	connzPerRequestTimeout = 2 * time.Second
 	connzPollTimeout       = 3 * time.Second
 	maxConnzResponseBytes  = 1 << 20
 )
 
-// ConnzQuerier fetches the active client count (num_connections) from a single
-// NATS monitoring /connz endpoint.
+// ConnzQuerier fetches the active client count from a single NATS monitoring
+// /connz endpoint.
 type ConnzQuerier func(ctx context.Context, url string) (int32, error)
 
 type connzPayload struct {
