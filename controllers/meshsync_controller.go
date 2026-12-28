@@ -40,7 +40,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	util "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -77,6 +76,10 @@ const (
 	// failure. Failures are now reported on Ready; any leftover Failed
 	// condition is dropped on the next status write.
 	legacyFailedCondition = "Failed"
+	// legacyProcessingCondition was set to True on every reconcile by earlier
+	// releases and never cleared, so a Ready resource still read as being
+	// reconciled. Any leftover is dropped on the next status write.
+	legacyProcessingCondition = "Processing"
 )
 
 // natsTokenSecretKey is the key in the meshery-nats-auth Secret holding the NATS token.
@@ -118,8 +121,13 @@ func (r *MeshSyncReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		return r.handleDeletion(ctx, log, baseResource)
 	}
 
-	if res, err := r.ensureFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
-		return res, err
+	// Kubernetes garbage-collects our dependents through their owner references.
+	// Retire the legacy finalizer on live objects before namespace teardown can
+	// remove the operator. Preserve finalizers installed by other controllers.
+	if util.ContainsFinalizer(baseResource, meshsyncFinalizer) {
+		if res, err := r.removeFinalizer(ctx, log, baseResource); err != nil || res.RequeueAfter > 0 {
+			return res, err
+		}
 	}
 	return r.performReconciliation(ctx, log, baseResource)
 
@@ -268,11 +276,6 @@ func (r *MeshSyncReconciler) meshsyncsForAuthSecret(ctx context.Context, obj cli
 
 // performReconciliation performs the main meshsync reconciliation logic
 func (r *MeshSyncReconciler) performReconciliation(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
-	// Set initial status to processing
-	if err := r.updateStatusCondition(ctx, baseResource, "Processing", v1.ConditionTrue, "Reconciling", "Reconciling meshsync"); err != nil {
-		log.Error(err, "Failed to update meshsync status to Processing")
-	}
-
 	// Get broker configuration
 	if err := r.reconcileBrokerConfig(ctx, baseResource); err != nil {
 		log.Error(err, "Failed to reconcile broker config")
@@ -345,26 +348,6 @@ func (r *MeshSyncReconciler) patchMeshsyncStatus(ctx context.Context, log logr.L
 	return ctrl.Result{}, nil
 }
 
-func (r *MeshSyncReconciler) ensureFinalizer(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
-	if util.ContainsFinalizer(baseResource, meshsyncFinalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	log.Info("Adding finalizer to meshsync")
-	util.AddFinalizer(baseResource, meshsyncFinalizer)
-	if err := r.Update(ctx, baseResource); err != nil {
-		if kubeerror.IsConflict(err) {
-			log.Error(err, "Conflict while adding finalizer, requeuing to retry")
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		log.Error(err, "Failed to add finalizer")
-		return ctrl.Result{}, err
-	}
-	log.Info("Finalizer added successfully, requeuing for next reconcile")
-	return ctrl.Result{RequeueAfter: 0}, nil
-
-}
-
 func (r *MeshSyncReconciler) handleDeletion(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
 	if !util.ContainsFinalizer(baseResource, meshsyncFinalizer) {
 		log.Info("meshsync resource is being deleted (no finalizers)")
@@ -392,7 +375,7 @@ func (r *MeshSyncReconciler) removeFinalizer(ctx context.Context, log logr.Logge
 		log.Error(err, "Failed to remove finalizer")
 		return ctrl.Result{}, err
 	}
-	log.Info("MeshSync finalizers executed successfully, resource will be deleted")
+	log.Info("MeshSync legacy finalizer removed")
 	return ctrl.Result{}, nil
 }
 
@@ -431,6 +414,7 @@ func (r *MeshSyncReconciler) updateStatusCondition(ctx context.Context, meshsync
 	log := r.Log.WithValues("meshsync", meshsync.Name, "namespace", meshsync.Namespace)
 
 	meta.RemoveStatusCondition(&meshsync.Status.Conditions, legacyFailedCondition)
+	meta.RemoveStatusCondition(&meshsync.Status.Conditions, legacyProcessingCondition)
 	meta.SetStatusCondition(&meshsync.Status.Conditions, v1.Condition{
 		Type:               conditionType,
 		Status:             status,
@@ -586,10 +570,5 @@ func (r *MeshSyncReconciler) reconcileMeshsync(ctx context.Context, baseResource
 // apply performs a Server-Side Apply of the MeshSync Deployment using a stable
 // field manager.
 func (r *MeshSyncReconciler) apply(ctx context.Context, obj client.Object) error {
-	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
-	if err != nil {
-		return err
-	}
-	obj.GetObjectKind().SetGroupVersionKind(gvk)
-	return r.Patch(ctx, obj, client.Apply, client.FieldOwner(meshsyncFieldManager), client.ForceOwnership)
+	return serverSideApply(ctx, r.Client, r.Scheme, obj, meshsyncFieldManager)
 }

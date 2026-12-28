@@ -39,8 +39,12 @@ env:
 
 jobs:
   integration-tests:
-    name: Integration tests
+    name: Integration tests (${{ matrix.k8s_version }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s_version: ["v1.34.0", "v1.35.0"]
     # The script's internal waits sum to ~38 minutes worst-case; anything past
     # that is a hang, not a slow run.
     timeout-minutes: 45
@@ -62,9 +66,9 @@ jobs:
       - name: Integration tests set up
         run: make integration-tests-setup
         env:
-          # Pin the Kubernetes version under test so kind-action bumps don't
-          # change it silently; keep aligned with ENVTEST_K8S_VERSION.
-          KIND_NODE_IMAGE: kindest/node:v1.35.0
+          # Pin the Kubernetes versions under test so kind-action bumps don't
+          # change them silently; keep top version aligned with ENVTEST_K8S_VERSION.
+          KIND_NODE_IMAGE: kindest/node:${{ matrix.k8s_version }}
       - name: Integration tests set up - print debug output
         run: |
           mkdir -p integration-tests
@@ -86,6 +90,6 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: operator-logs
+          name: operator-logs-${{ matrix.k8s_version }}
           path: integration-tests/*.log
           if-no-files-found: warn

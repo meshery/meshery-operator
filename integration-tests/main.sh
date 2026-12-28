@@ -4,6 +4,15 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# make's kustomize target uses a KUSTOMIZE set outside bin/ as supplied and
+# installs nothing into bin/ then, so this script must follow the same override.
+# make resolves a relative one from the checkout root, while setup runs it after
+# changing directory, so anchor it there too.
+KUSTOMIZE="${KUSTOMIZE:-$PROJECT_ROOT/bin/kustomize}"
+case "$KUSTOMIZE" in
+  /*) ;;
+  */*) KUSTOMIZE="$PROJECT_ROOT/$KUSTOMIZE" ;;
+esac
 CLUSTER_NAME="operator-integration-test-cluster"
 OPERATOR_NAMESPACE="meshery"
 OPERATOR_IMAGE="meshery/meshery-operator:integration-test"
@@ -214,6 +223,140 @@ assert_networking_reconfiguration() {
   echo "✅ Service reconfigured in place (same UID) — no recreation."
 }
 
+# Verify the operator acquired its leader-election Lease in $OPERATOR_NAMESPACE
+# and that holderIdentity matches a currently Running operator pod.
+assert_leader_election() {
+  echo "🔍 Asserting operator leader-election Lease..."
+  local timeout=60 holder="" holder_pod="" running_pods=""
+  while [ $timeout -gt 0 ]; do
+    holder=$(kubectl --namespace "$OPERATOR_NAMESPACE" get lease meshery-operator-leader.meshery.io \
+      -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+    holder_pod=${holder%%_*}
+    running_pods=$(kubectl --namespace "$OPERATOR_NAMESPACE" get pods -l app=meshery,component=operator \
+      --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
+    if [ -n "$holder_pod" ] && printf '%s\n' "$running_pods" | tr ' ' '\n' | grep -qx "$holder_pod"; then
+      echo "✅ Operator holds leader-election Lease (holderIdentity=$holder)"
+      return 0
+    fi
+    sleep 3
+    timeout=$((timeout - 3))
+  done
+  echo "❌ Leader-election Lease 'meshery-operator-leader.meshery.io' not held by a Running operator pod (holderIdentity=$holder, running=$running_pods)"
+  kubectl --namespace "$OPERATOR_NAMESPACE" get leases -o yaml || true
+  exit 1
+}
+
+# Verify in-place reconfiguration to LoadBalancer (with pending ingress -> empty
+# external endpoint on kind) and back to ClusterIP without recreating the Service.
+assert_loadbalancer_reconfiguration() {
+  echo "🔍 Asserting in-place service reconfiguration (NodePort -> LoadBalancer -> ClusterIP)..."
+
+  local svc_uid_before
+  svc_uid_before=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.metadata.uid}' 2>/dev/null)
+
+  kubectl --namespace "$OPERATOR_NAMESPACE" patch broker meshery-broker --type=merge \
+    -p '{"spec":{"service":{"type":"LoadBalancer"}}}'
+
+  local timeout=120 svc_type internal ext
+  while [ $timeout -gt 0 ]; do
+    svc_type=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.spec.type}' 2>/dev/null)
+    internal=$(kubectl --namespace "$OPERATOR_NAMESPACE" get broker meshery-broker -o jsonpath='{.status.endpoint.internal}' 2>/dev/null)
+    ext=$(kubectl --namespace "$OPERATOR_NAMESPACE" get broker meshery-broker -o jsonpath='{.status.endpoint.external}' 2>/dev/null)
+    if [ "$svc_type" = "LoadBalancer" ] && [ -n "$internal" ] && [ -z "$ext" ]; then
+      echo "✅ Service reconciled to LoadBalancer in-cluster (internal=$internal, external pending='')"
+      break
+    fi
+    sleep 5
+    timeout=$((timeout - 5))
+  done
+  if [ $timeout -le 0 ]; then
+    echo "❌ Service did not reconcile to LoadBalancer with pending external endpoint (type=$svc_type internal=$internal ext=$ext)"
+    exit 1
+  fi
+
+  local svc_uid_after
+  svc_uid_after=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.metadata.uid}' 2>/dev/null)
+  if [ -n "$svc_uid_before" ] && [ "$svc_uid_before" != "$svc_uid_after" ]; then
+    echo "❌ Service was recreated (UID changed) on LoadBalancer transition"
+    exit 1
+  fi
+
+  kubectl --namespace "$OPERATOR_NAMESPACE" patch broker meshery-broker --type=merge \
+    -p '{"spec":{"service":{"type":"ClusterIP"}}}'
+  timeout=120
+  while [ $timeout -gt 0 ]; do
+    svc_type=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.spec.type}' 2>/dev/null)
+    if [ "$svc_type" = "ClusterIP" ]; then
+      local svc_uid_restored
+      svc_uid_restored=$(kubectl --namespace "$OPERATOR_NAMESPACE" get service/meshery-nats -o jsonpath='{.metadata.uid}' 2>/dev/null)
+      if [ -n "$svc_uid_before" ] && [ "$svc_uid_before" != "$svc_uid_restored" ]; then
+        echo "❌ Service was recreated (UID changed) on ClusterIP restoration"
+        exit 1
+      fi
+      echo "✅ Service restored to ClusterIP in place (same UID)"
+      break
+    fi
+    sleep 5
+    timeout=$((timeout - 5))
+  done
+  if [ $timeout -le 0 ]; then
+    echo "❌ Service did not restore to ClusterIP"
+    exit 1
+  fi
+}
+
+# Verify deleting Broker and MeshSync CRs while the operator is running removes
+# the CRs and lets Kubernetes garbage-collect their owned workloads.
+assert_cr_deletion_cleanup() {
+  echo "🔍 Asserting live CR deletion and Kubernetes garbage collection..."
+  local ns="e2e-cr-delete"
+  kubectl delete namespace "$ns" --ignore-not-found --wait=true --timeout=120s
+  kubectl create namespace "$ns"
+
+  kubectl --namespace "$ns" apply -f - <<EOF
+apiVersion: meshery.io/v1alpha1
+kind: Broker
+metadata:
+  name: e2e-del-broker
+spec:
+  size: 1
+---
+apiVersion: meshery.io/v1alpha1
+kind: MeshSync
+metadata:
+  name: e2e-del-meshsync
+spec:
+  size: 1
+  broker:
+    native:
+      name: e2e-del-broker
+      namespace: $ns
+EOF
+
+  local timeout=120
+  while [ $timeout -gt 0 ]; do
+    if kubectl --namespace "$ns" get statefulset/meshery-nats service/meshery-nats deployment/e2e-del-meshsync >/dev/null 2>&1; then
+      break
+    fi
+    sleep 3
+    timeout=$((timeout - 3))
+  done
+  if [ $timeout -le 0 ]; then
+    echo "❌ Owned workloads were not created in $ns before deletion test"
+    kubectl --namespace "$ns" get all || true
+    kubectl delete namespace "$ns" --ignore-not-found --wait=false || true
+    exit 1
+  fi
+
+  kubectl --namespace "$ns" delete --wait=false meshsync/e2e-del-meshsync broker/e2e-del-broker
+  kubectl --namespace "$ns" wait --for=delete --timeout=120s \
+    meshsync/e2e-del-meshsync broker/e2e-del-broker \
+    deployment/e2e-del-meshsync statefulset/meshery-nats service/meshery-nats
+
+  kubectl delete namespace "$ns" --ignore-not-found --wait=true --timeout=120s
+  echo "✅ Live CR deletion cleared CRs and garbage-collected owned workloads"
+}
+
 # Validate the v1alpha1 <-> v1alpha2 conversion webhook end to end: the Broker was
 # created as v1alpha1, so reading it as v1alpha2 exercises the conversion webhook
 # (and requires cert-manager to have injected the CRD's caBundle).
@@ -375,6 +518,9 @@ assert_resources() {
   assert_meshsync_rbac
   assert_conversion_webhook
   assert_networking_reconfiguration
+  assert_loadbalancer_reconfiguration
+  assert_leader_election
+  assert_cr_deletion_cleanup
   if [ "${BROKER_UPGRADE_FIXTURE:-0}" = "1" ]; then
     assert_legacy_broker_cleanup
   fi
@@ -574,7 +720,7 @@ meshery/meshsync:$MESHSYNC_DEFAULT"
   # Set the image in temporary config
   echo "Setting operator image to: $OPERATOR_IMAGE"
   cd "$TEMP_CONFIG_DIR/manager" 
-  "$PROJECT_ROOT/bin/kustomize" edit set image meshery/meshery-operator="$OPERATOR_IMAGE"
+  "$KUSTOMIZE" edit set image meshery/meshery-operator="$OPERATOR_IMAGE"
   
   # Set imagePullPolicy to Never for integration tests (image is loaded into
   # kind cluster). Match on the key, not on a specific value: the committed
@@ -592,7 +738,7 @@ meshery/meshsync:$MESHSYNC_DEFAULT"
   
   # Build and deploy using temporary config
   make manifests kustomize
-  "$PROJECT_ROOT/bin/kustomize" build "$TEMP_CONFIG_DIR/default" | kubectl apply -f -
+  "$KUSTOMIZE" build "$TEMP_CONFIG_DIR/default" | kubectl apply -f -
   
   # Clean up temporary directory
   rm -rf "$TEMP_CONFIG_DIR"
@@ -652,6 +798,27 @@ meshery/meshsync:$MESHSYNC_DEFAULT"
   kubectl --namespace "$OPERATOR_NAMESPACE" get brokers,meshsyncs
 }
 
+assert_namespace_deletion() {
+  local ctx="kind-$CLUSTER_NAME"
+  # Stop the controller with both resources present to reproduce the teardown race.
+  kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get broker meshery-broker
+  kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get meshsync meshery-meshsync
+  kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" scale deploy/meshery-operator --replicas=0
+  # A pod may already be gone by the first poll. An empty list means success.
+  local pods deadline=$((SECONDS + 90))
+  while true; do
+    pods=$(kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" --request-timeout=10s \
+      get pods -l app=meshery,component=operator -o name) || return 1
+    [[ -z "$pods" ]] && break
+    if (( SECONDS >= deadline )); then
+      echo "Timed out waiting for operator pods to terminate: $pods" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  kubectl --context "$ctx" delete namespace "$OPERATOR_NAMESPACE" --timeout=120s
+}
+
 cleanup() {
   echo "🧹 Cleaning up..."
 
@@ -663,6 +830,8 @@ cleanup() {
 }
 
 debug_output() {
+  echo "=== Nodes (runtime & kernel versions) ==="
+  kubectl get nodes -o wide 2>&1 || true
   echo "=== Pods in $OPERATOR_NAMESPACE namespace ==="
   kubectl get pods -n "$OPERATOR_NAMESPACE" || true
   echo "=== Deployment status ==="
@@ -671,6 +840,9 @@ debug_output() {
   kubectl get replicaset -n "$OPERATOR_NAMESPACE" || true
   echo "=== Pod describe ==="
   kubectl describe pods -n "$OPERATOR_NAMESPACE" || true
+  echo "=== Broker effective seccomp & container termination state ==="
+  kubectl get pod meshery-nats-0 -n "$OPERATOR_NAMESPACE" \
+    -o jsonpath='{range .spec}{"podSecurityContext="}{.securityContext}{"\n"}{end}{range .spec.containers[*]}{"container="}{.name}{" securityContext="}{.securityContext}{"\n"}{end}{range .status.containerStatuses[*]}{"status="}{.name}{" restarts="}{.restartCount}{" state="}{.state}{" lastState="}{.lastState}{"\n"}{end}' 2>&1 || true
   echo "=== Operator logs ==="
   kubectl logs deployment/meshery-operator -n "$OPERATOR_NAMESPACE" --tail=100 || true
 
@@ -692,7 +864,7 @@ debug_output() {
 }
 
 print_help() {
-  echo "Usage: $0 {check_dependencies|setup|assert|cleanup|debug|help}"
+  echo "Usage: $0 {check_dependencies|setup|assert|assert-namespace-deletion|cleanup|debug|help}"
 }
 
 # Main dispatcher
@@ -705,6 +877,9 @@ case "$1" in
     ;;
   assert)
     assert_resources
+    ;;
+  assert-namespace-deletion)
+    assert_namespace_deletion
     ;;
   cleanup)
     cleanup
