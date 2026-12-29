@@ -108,7 +108,10 @@ MeshSync watches the `meshery-nats` client Service for namespace-only native
 Broker references. A Service event queues MeshSync resources that reference its
 namespace, even when there is no Broker custom resource. Reconciliation updates
 the Deployment's `BROKER_URL` and MeshSync's `status.publishing-to` from the
-current Service endpoint.
+current Service endpoint. Removing a native broker reference or custom URL
+clears `status.publishing-to` when no broker remains. The Deployment then uses
+the same `BROKER_URL` as a new MeshSync without a broker (`nats://localhost:4222`).
+To keep using a remote broker, configure it explicitly in `spec.broker`.
 
 ### Known structural debt (tracked in the modernization plan)
 

@@ -150,6 +150,17 @@ func setupMeshSyncTestScheme(t *testing.T) *runtime.Scheme {
 func TestMeshSyncReconcileBrokerConfig(t *testing.T) {
 	scheme := setupMeshSyncTestScheme(t)
 
+	t.Run("RemovedBroker", func(t *testing.T) {
+		r := &MeshSyncReconciler{}
+		m := &v1alpha1.MeshSync{Status: v1alpha1.MeshSyncStatus{PublishingTo: testNatsURL}}
+		if err := r.reconcileBrokerConfig(context.Background(), m); err != nil {
+			t.Fatalf("reconcileBrokerConfig: %v", err)
+		}
+		if m.Status.PublishingTo != "" {
+			t.Errorf("PublishingTo still points to the removed broker: %q", m.Status.PublishingTo)
+		}
+	})
+
 	t.Run("SuccessWithExplicitNamespace", func(t *testing.T) {
 		broker := &v1alpha1.Broker{
 			ObjectMeta: metav1.ObjectMeta{
