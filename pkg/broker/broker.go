@@ -185,6 +185,7 @@ func clusterRouteEnv(replicas int32) []corev1.EnvVar {
 // a public address unless the CR asks for one. LoadBalancer-only fields are
 // applied only for that type.
 func applyServiceSpec(obj *corev1.Service, svc mesheryv1alpha1.BrokerServiceSpec) {
+	obj.Spec.Type = corev1.ServiceTypeClusterIP
 	if svc.Type != "" {
 		obj.Spec.Type = svc.Type
 	}

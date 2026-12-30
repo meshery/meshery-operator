@@ -44,6 +44,19 @@ func TestApplyServiceSpec(t *testing.T) {
 		}
 	})
 
+	t.Run("unset type sets explicit ClusterIP on template with empty type", func(t *testing.T) {
+		svc := &corev1.Service{}
+		applyServiceSpec(svc, mesheryv1alpha1.BrokerServiceSpec{})
+		if svc.Spec.Type != corev1.ServiceTypeClusterIP {
+			t.Errorf("type = %q, want ClusterIP", svc.Spec.Type)
+		}
+
+		_, clientSvc := findStatefulSetAndClientService(GetObjects(brokerFixture(1, "")))
+		if clientSvc == nil || clientSvc.Spec.Type != corev1.ServiceTypeClusterIP {
+			t.Errorf("rendered client Service type = %v, want ClusterIP", clientSvc)
+		}
+	})
+
 	t.Run("explicit ClusterIP overrides and ignores LB-only fields", func(t *testing.T) {
 		svc := &corev1.Service{Spec: corev1.ServiceSpec{Type: lb}}
 		applyServiceSpec(svc, mesheryv1alpha1.BrokerServiceSpec{
