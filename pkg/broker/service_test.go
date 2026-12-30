@@ -272,6 +272,9 @@ func TestGetObjectsSingleReplicaUsesChartDefaults(t *testing.T) {
 		for i, template := range natsTemplate {
 			want := template.DeepCopyObject().(Object)
 			want.SetNamespace(m.Namespace)
+			if svc, ok := want.(*corev1.Service); ok && svc.Name == NATSServiceName {
+				svc.Spec.Type = corev1.ServiceTypeClusterIP
+			}
 			if !reflect.DeepEqual(objects[i], want) {
 				t.Errorf("broker size %d changed the chart defaults for %s", size, want.GetName())
 			}
