@@ -40,7 +40,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	util "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -77,6 +76,10 @@ const (
 	// failure. Failures are now reported on Ready; any leftover Failed
 	// condition is dropped on the next status write.
 	legacyFailedCondition = "Failed"
+	// legacyProcessingCondition was set to True on every reconcile by earlier
+	// releases and never cleared, so a Ready resource still read as being
+	// reconciled. Any leftover is dropped on the next status write.
+	legacyProcessingCondition = "Processing"
 )
 
 // natsTokenSecretKey is the key in the meshery-nats-auth Secret holding the NATS token.
@@ -273,11 +276,6 @@ func (r *MeshSyncReconciler) meshsyncsForAuthSecret(ctx context.Context, obj cli
 
 // performReconciliation performs the main meshsync reconciliation logic
 func (r *MeshSyncReconciler) performReconciliation(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
-	// Set initial status to processing
-	if err := r.updateStatusCondition(ctx, baseResource, "Processing", v1.ConditionTrue, "Reconciling", "Reconciling meshsync"); err != nil {
-		log.Error(err, "Failed to update meshsync status to Processing")
-	}
-
 	// Get broker configuration
 	if err := r.reconcileBrokerConfig(ctx, baseResource); err != nil {
 		log.Error(err, "Failed to reconcile broker config")
@@ -416,6 +414,7 @@ func (r *MeshSyncReconciler) updateStatusCondition(ctx context.Context, meshsync
 	log := r.Log.WithValues("meshsync", meshsync.Name, "namespace", meshsync.Namespace)
 
 	meta.RemoveStatusCondition(&meshsync.Status.Conditions, legacyFailedCondition)
+	meta.RemoveStatusCondition(&meshsync.Status.Conditions, legacyProcessingCondition)
 	meta.SetStatusCondition(&meshsync.Status.Conditions, v1.Condition{
 		Type:               conditionType,
 		Status:             status,
@@ -571,11 +570,5 @@ func (r *MeshSyncReconciler) reconcileMeshsync(ctx context.Context, baseResource
 // apply performs a Server-Side Apply of the MeshSync Deployment using a stable
 // field manager.
 func (r *MeshSyncReconciler) apply(ctx context.Context, obj client.Object) error {
-	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
-	if err != nil {
-		return err
-	}
-	obj.GetObjectKind().SetGroupVersionKind(gvk)
-	//nolint:staticcheck // SA1019: moving to Client.Apply is a follow-up.
-	return r.Patch(ctx, obj, client.Apply, client.FieldOwner(meshsyncFieldManager), client.ForceOwnership)
+	return serverSideApply(ctx, r.Client, r.Scheme, obj, meshsyncFieldManager)
 }

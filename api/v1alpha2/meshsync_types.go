@@ -46,15 +46,54 @@ type NativeMeshsyncBroker struct {
 	Namespace string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 }
 
+// MeshsyncBroker configures the NATS broker connection for MeshSync. Either
+// Native or Custom.URL may be set, not both.
+//
+// +kubebuilder:validation:XValidation:rule="!((has(self.custom) && has(self.custom.url) && size(self.custom.url) > 0) && (has(self.native) && ((has(self.native.name) && size(self.native.name) > 0) || (has(self.native.namespace) && size(self.native.namespace) > 0))))",message="spec.broker.native and spec.broker.custom.url are mutually exclusive"
 type MeshsyncBroker struct {
 	Custom CustomMeshsyncBroker `json:"custom,omitempty" yaml:"custom,omitempty"`
 	Native NativeMeshsyncBroker `json:"native,omitempty" yaml:"native,omitempty"`
+}
+
+// MeshsyncTierConfig configures tiered infrastructure discovery for MeshSync
+// (see meshery/meshsync#577). When omitted, MeshSync falls back to legacy
+// watch-list (whitelist/blacklist) discovery.
+type MeshsyncTierConfig struct {
+	// Mode selects the discovery strategy: "whitelist-blacklist" (legacy default)
+	// or "tiered" (tiered core + detected infrastructure pipelines).
+	// +kubebuilder:validation:Enum=whitelist-blacklist;tiered
+	// +optional
+	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
+
+	// EnabledInfra explicitly enables Tier-3 infrastructure pipelines by name
+	// (e.g. "istio", "linkerd", "prometheus-operator", "grafana-operator").
+	// +listType=set
+	// +optional
+	EnabledInfra []string `json:"enabledInfra,omitempty" yaml:"enabledInfra,omitempty"`
+
+	// DisabledInfra explicitly disables Tier-3 infrastructure pipelines by name.
+	// +listType=set
+	// +optional
+	DisabledInfra []string `json:"disabledInfra,omitempty" yaml:"disabledInfra,omitempty"`
 }
 
 // MeshSyncSpec defines the desired state of MeshSync
 type MeshSyncSpec struct {
 	WatchList corev1.ConfigMap `json:"watch-list,omitempty" yaml:"watch-list,omitempty"`
 	Broker    MeshsyncBroker   `json:"broker,omitempty" yaml:"broker,omitempty"`
+	// Repository overrides the default image repository ("meshery/meshsync").
+	// When combined with Version, the full image is "<repository>:<version>";
+	// any embedded tag or digest in Repository is replaced by the explicit Version.
+	// An air-gapped installation points this at a private registry.
+	// +optional
+	Repository string `json:"repository,omitempty" yaml:"repository,omitempty"`
+	// TierConfig configures tiered infrastructure discovery (meshery/meshsync#577).
+	// When omitted, MeshSync uses legacy watch-list discovery. Changes to
+	// spec.tierConfig do not roll the MeshSync Deployment; hot-reload and tiered
+	// discovery require a MeshSync release that supports spec.tierConfig (the
+	// current default pinned MeshSync release ignores this field).
+	// +optional
+	TierConfig *MeshsyncTierConfig `json:"tierConfig,omitempty" yaml:"tierConfig,omitempty"`
 	// Version pins the MeshSync image tag. When empty the operator deploys the
 	// pinned default MeshSync release it ships with - never a moving channel
 	// tag, so the image a cluster runs cannot change under it on a pod restart.
@@ -80,6 +119,11 @@ type MeshSyncStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:storageversion
+// +kubebuilder:resource:shortName=ms,categories=meshery
+// +kubebuilder:printcolumn:name="Size",type=integer,JSONPath=`.spec.size`
+// +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.spec.version`
+// +kubebuilder:printcolumn:name="PublishingTo",type=string,JSONPath=`.status.publishing-to`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type MeshSync struct {
 	metav1.TypeMeta   `json:",inline" yaml:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty" yaml:"metadata,omitempty"`

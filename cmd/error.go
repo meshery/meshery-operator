@@ -26,10 +26,10 @@ import (
 // allocate the next free code from helpers/component_info.json and bump its
 // next_error_code.
 const (
-	ErrInvalidEnableWebhooksCode        = "1026"
-	ErrWebhookServingCertMissingCode    = "1027"
-	ErrWebhookServingCertIncompleteCode = "1028"
-	ErrWebhookServingCertUnreadableCode = "1029"
+	ErrInvalidEnableWebhooksCode        = "1027"
+	ErrWebhookServingCertMissingCode    = "1028"
+	ErrWebhookServingCertIncompleteCode = "1029"
+	ErrWebhookServingCertUnreadableCode = "1030"
 )
 
 // ErrInvalidEnableWebhooks is returned when ENABLE_WEBHOOKS holds a value that
