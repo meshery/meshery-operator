@@ -269,12 +269,23 @@ func TestGetObjectsSingleReplicaUsesChartDefaults(t *testing.T) {
 	for _, size := range []int32{0, 1} {
 		m := brokerFixture(size, "")
 		objects := GetObjects(m)
+		if len(objects) != len(natsTemplate) {
+			t.Fatalf("broker size %d returned %d objects, want %d", size, len(objects), len(natsTemplate))
+		}
+		foundClientService := false
 		for i, template := range natsTemplate {
 			want := template.DeepCopyObject().(Object)
 			want.SetNamespace(m.Namespace)
+			if svc, ok := want.(*corev1.Service); ok && svc.Name == NATSServiceName {
+				svc.Spec.Type = corev1.ServiceTypeClusterIP
+				foundClientService = true
+			}
 			if !reflect.DeepEqual(objects[i], want) {
 				t.Errorf("broker size %d changed the chart defaults for %s", size, want.GetName())
 			}
+		}
+		if !foundClientService {
+			t.Fatalf("broker size %d did not include client Service %s", size, NATSServiceName)
 		}
 	}
 }
