@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -39,7 +40,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -50,11 +50,12 @@ import (
 // BrokerReconciler reconciles a Broker object
 type BrokerReconciler struct {
 	client.Client
-	KubeConfig *rest.Config
-	Clientset  *kubernetes.Clientset
-	Scheme     *runtime.Scheme
-	Recorder   record.EventRecorder
-	Log        logr.Logger
+	KubeConfig   *rest.Config
+	Clientset    *kubernetes.Clientset
+	Scheme       *runtime.Scheme
+	Recorder     record.EventRecorder
+	ConnzQuerier brokerpackage.ConnzQuerier
+	Log          logr.Logger
 }
 
 const (
@@ -65,6 +66,9 @@ const (
 	// broker-owned objects. It must not change across releases, or the API
 	// server would treat previously-applied fields as orphaned.
 	brokerFieldManager = "meshery-operator-broker"
+	// connzPollInterval controls how often BrokerReconciler refreshes
+	// Broker.Status.Connections from the NATS /connz monitoring endpoints.
+	connzPollInterval = 30 * time.Second
 )
 
 // +kubebuilder:rbac:groups=meshery.io,resources=brokers,verbs=get;list;watch;create;update;patch;delete
@@ -159,11 +163,6 @@ func (r *BrokerReconciler) removeFinalizer(ctx context.Context, log logr.Logger,
 
 // performReconciliation performs the main broker reconciliation logic
 func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) (ctrl.Result, error) {
-	// Set initial status to processing
-	if err := r.updateStatusCondition(ctx, baseResource, "Processing", v1.ConditionTrue, "Reconciling", "Reconciling broker"); err != nil {
-		log.Error(err, "Failed to update broker status to Processing")
-	}
-
 	rolloutComplete, err := r.reconcileBroker(ctx, baseResource)
 	if err != nil {
 		log.Error(err, "Broker reconciliation failed")
@@ -171,13 +170,15 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 		return ctrl.Result{}, err
 	}
 
-	// Check broker health
+	// Check broker health; still refresh connection summary so partial outages
+	// do not leave stale reachableReplicas / partial:false in Broker status.
 	if retryAfter, healthErr := r.checkBrokerHealthStatus(ctx, baseResource); healthErr != nil {
+		r.reconcileBrokerConnections(ctx, log, baseResource)
 		return healthCheckResult(log, retryAfter, healthErr)
 	}
 
 	// Get broker endpoint
-	if err := r.getBrokerEndpoint(ctx, log, baseResource); err != nil {
+	if err = r.getBrokerEndpoint(ctx, log, baseResource); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -185,20 +186,27 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 	if !rolloutComplete {
 		status, reason, message = v1.ConditionFalse, "RolloutInProgress", "Waiting for the NATS StatefulSet rollout to complete"
 	}
-	if err := r.updateStatusCondition(ctx, baseResource, "Ready", status, reason, message); err != nil {
+	if err = r.updateStatusCondition(ctx, baseResource, "Ready", status, reason, message); err != nil {
 		log.Error(err, "Failed to update broker Ready condition")
 	}
 
 	// Publish first: MeshSync must see the new endpoint before cleanup waits
 	// for consumer rollouts. Do not prune on a failed/conflicting status patch.
-	if result, err := r.patchBrokerStatus(ctx, log, baseResource); err != nil || result.RequeueAfter > 0 {
-		return result, err
+	if result, patchErr := r.patchBrokerStatus(ctx, log, baseResource); patchErr != nil || result.RequeueAfter > 0 {
+		return result, patchErr
 	}
 	if !rolloutComplete {
-		// The owned StatefulSet's status updates will trigger reconciliation.
-		return ctrl.Result{}, nil
+		r.reconcileBrokerConnections(ctx, log, baseResource)
+		// Keep refreshing status.connections on the poll interval even if the
+		// rollout stalls without generating owned-object events.
+		return ctrl.Result{RequeueAfter: connzPollInterval}, nil
 	}
-	return r.reconcileBrokerCleanup(ctx, baseResource)
+	cleanupResult, err := r.reconcileBrokerCleanup(ctx, baseResource)
+	r.reconcileBrokerConnections(ctx, log, baseResource)
+	if err != nil || cleanupResult.RequeueAfter > 0 {
+		return cleanupResult, err
+	}
+	return ctrl.Result{RequeueAfter: connzPollInterval}, nil
 }
 
 // reconcileBrokerCleanup schedules migration retries and reports cleanup failures in Broker status.
@@ -315,10 +323,46 @@ func (r *BrokerReconciler) patchBrokerStatus(ctx context.Context, log logr.Logge
 	return ctrl.Result{}, nil
 }
 
+// reconcileBrokerConnections polls the NATS monitoring /connz endpoints and
+// updates Broker.Status.Connections only when the summary changes. Polling and
+// status-patch errors are non-fatal so transient /connz issues never block
+// reconciliation or flap the Ready condition.
+func (r *BrokerReconciler) reconcileBrokerConnections(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) {
+	summary := brokerpackage.CollectConnections(ctx, baseResource.Namespace, baseResource.Spec.Size, r.ConnzQuerier)
+	if brokerpackage.ConnectionSummariesEqual(baseResource.Status.Connections, summary) {
+		return
+	}
+
+	// Include "partial" explicitly so a recovered poll (partial: true -> false)
+	// clears the stored true value under JSON Merge Patch even when Partial
+	// carries omitempty on the Go struct.
+	patchPayload, err := json.Marshal(map[string]any{
+		"status": map[string]any{
+			"connections": map[string]any{
+				"totalClients":      summary.TotalClients,
+				"reachableReplicas": summary.ReachableReplicas,
+				"desiredReplicas":   summary.DesiredReplicas,
+				"partial":           summary.Partial,
+			},
+		},
+	})
+	if err != nil {
+		log.V(1).Error(err, "Unable to marshal broker connection summary patch")
+		return
+	}
+
+	if err := r.Status().Patch(ctx, baseResource, client.RawPatch(types.MergePatchType, patchPayload)); err != nil {
+		log.V(1).Error(err, "Unable to patch broker connection summary")
+		return
+	}
+	baseResource.Status.Connections = summary
+}
+
 // updateStatusCondition updates the status condition and handles conflicts gracefully
 func (r *BrokerReconciler) updateStatusCondition(ctx context.Context, broker *mesheryv1alpha1.Broker, conditionType string, status v1.ConditionStatus, reason, message string) error {
 	log := r.Log.WithValues("broker", broker.Name, "namespace", broker.Namespace)
 
+	meta.RemoveStatusCondition(&broker.Status.Conditions, legacyProcessingCondition)
 	meta.SetStatusCondition(&broker.Status.Conditions, v1.Condition{
 		Type:               conditionType,
 		Status:             status,
@@ -552,13 +596,7 @@ func (r *BrokerReconciler) reconcileExistingBrokerSecret(ctx context.Context, ba
 }
 
 // apply performs a Server-Side Apply of a single owned object using a stable
-// field manager. The object's GroupVersionKind must be populated for SSA, so it
-// is resolved from the scheme.
+// field manager.
 func (r *BrokerReconciler) apply(ctx context.Context, obj client.Object) error {
-	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
-	if err != nil {
-		return err
-	}
-	obj.GetObjectKind().SetGroupVersionKind(gvk)
-	return r.Patch(ctx, obj, client.Apply, client.FieldOwner(brokerFieldManager), client.ForceOwnership)
+	return serverSideApply(ctx, r.Client, r.Scheme, obj, brokerFieldManager)
 }

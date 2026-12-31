@@ -49,6 +49,10 @@ const (
 	// container and the client port.
 	natsName = "nats"
 
+	// reloaderName is the official chart's canonical name for the NATS
+	// config-reloader sidecar container.
+	reloaderName = "reloader"
+
 	// natsImageRepo is the image repository spec.version tags resolve against.
 	// The default tag is not declared here: it is whatever the vendored chart
 	// renders (manifests/nats.gen.yaml, pinned to NATS_CHART_VERSION and held
@@ -56,6 +60,11 @@ const (
 	// <version>-alpine tag. Keeping one source of truth avoids a second,
 	// silently divergent default.
 	natsImageRepo = "nats"
+
+	// reloaderImageRepo is the image repository spec.reloader.version tags
+	// resolve against. Like natsImageRepo, its default tag comes from the
+	// vendored chart (manifests/nats.gen.yaml).
+	reloaderImageRepo = "natsio/nats-server-config-reloader"
 
 	// AuthSecretName holds the NATS token that the vendored StatefulSet reads via
 	// the $NATS_TOKEN env var. The operator generates it at runtime; it is never

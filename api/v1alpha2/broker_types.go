@@ -21,12 +21,26 @@ import (
 
 // BrokerSpec defines the desired state of Broker.
 type BrokerSpec struct {
+	// Reloader overrides the NATS config-reloader sidecar image repository and
+	// tag. When omitted the operator uses the pinned reloader image from its
+	// vendored chart.
+	// +optional
+	Reloader *BrokerReloaderSpec `json:"reloader,omitempty" yaml:"reloader,omitempty"`
+
+	// Repository overrides the default NATS image repository ("nats").
+	// When combined with Version, the full image is "<repository>:<version>";
+	// any embedded tag or digest in Repository is replaced by the explicit Version.
+	// An air-gapped installation points this at a private registry.
+	// +optional
+	Repository string `json:"repository,omitempty" yaml:"repository,omitempty"`
+
 	// Version pins the NATS server image tag. When empty the operator uses the
 	// pinned NATS version from its vendored chart - never a moving channel tag.
 	// Use the bare tag the registry publishes ("2.14.2-alpine"); a leading "v"
-	// is stripped for you, because library/nats publishes no v-prefixed image
-	// tags. A moving tag ("latest") is honoured if you ask for one explicitly,
-	// and is then pulled on every restart.
+	// is stripped when the remainder parses as semver, because library/nats
+	// publishes no v-prefixed image tags (non-semver tags like "vcustom" are
+	// kept as-is). A moving tag ("latest") is honoured if you ask for one
+	// explicitly, and is then pulled on every restart.
 	// +optional
 	Version string `json:"version,omitempty" yaml:"version,omitempty"`
 
@@ -41,6 +55,25 @@ type BrokerSpec struct {
 	// +kubebuilder:validation:Maximum=10
 	// +kubebuilder:default=1
 	Size int32 `json:"size,omitempty" yaml:"size,omitempty"`
+}
+
+// BrokerReloaderSpec configures the NATS config-reloader sidecar image.
+type BrokerReloaderSpec struct {
+	// Repository overrides the default NATS config-reloader image repository
+	// ("natsio/nats-server-config-reloader"). When combined with Version, the
+	// full image is "<repository>:<version>"; any embedded tag or digest in
+	// Repository is replaced by the explicit Version.
+	// An air-gapped installation points this at a private registry.
+	// +optional
+	Repository string `json:"repository,omitempty" yaml:"repository,omitempty"`
+
+	// Version pins the NATS config-reloader image tag. When empty the operator
+	// uses the pinned version from its vendored chart. A leading "v" is
+	// stripped when the remainder parses as semver (non-semver tags like
+	// "vcustom" are kept as-is); a moving tag ("latest") is honoured if
+	// requested explicitly and sets the pull policy to Always.
+	// +optional
+	Version string `json:"version,omitempty" yaml:"version,omitempty"`
 }
 
 // BrokerServiceSpec configures the client-facing NATS Service.
@@ -108,10 +141,35 @@ type Endpoint struct {
 	External string `json:"external,omitempty" yaml:"external,omitempty"`
 }
 
+// BrokerConnectionSummary summarizes live NATS client connectivity across
+// broker replicas.
+type BrokerConnectionSummary struct {
+	// TotalClients is the sum of active client connections (num_connections)
+	// reported by reachable NATS replicas. This count is only authoritative
+	// when Partial is false; when Partial is true (including when
+	// ReachableReplicas is 0), consumers should treat the total as partial or
+	// unavailable rather than an exact zero.
+	TotalClients int32 `json:"totalClients" yaml:"totalClients"`
+
+	// ReachableReplicas is the number of NATS replicas whose monitoring
+	// endpoint responded.
+	ReachableReplicas int32 `json:"reachableReplicas" yaml:"reachableReplicas"`
+
+	// DesiredReplicas is the expected NATS replica count (spec.size).
+	DesiredReplicas int32 `json:"desiredReplicas" yaml:"desiredReplicas"`
+
+	// Partial is true whenever ReachableReplicas < DesiredReplicas (including 0),
+	// indicating that at least one replica could not be reached and TotalClients
+	// is incomplete or unavailable.
+	// +optional
+	Partial bool `json:"partial,omitempty" yaml:"partial,omitempty"`
+}
+
 // BrokerStatus defines the observed state of Broker
 type BrokerStatus struct {
-	Endpoint   Endpoint           `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
-	Conditions []metav1.Condition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+	Endpoint    Endpoint                 `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	Connections *BrokerConnectionSummary `json:"connections,omitempty" yaml:"connections,omitempty"`
+	Conditions  []metav1.Condition       `json:"conditions,omitempty" yaml:"conditions,omitempty"`
 }
 
 // Broker is the Schema for the brokers API

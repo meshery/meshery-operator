@@ -27,6 +27,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	types "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -44,15 +46,24 @@ import (
 // type T and accepts every Server-Side Apply without storing it.
 func recordApplies[T client.Object](t *testing.T, applied *T, objects ...client.Object) client.Client {
 	t.Helper()
-	return fake.NewClientBuilder().WithScheme(setupMeshSyncTestScheme(t)).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if patch.Type() != types.ApplyPatchType {
-				return c.Patch(ctx, obj, patch, opts...)
+	scheme := setupMeshSyncTestScheme(t)
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
+		Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+			config, ok := obj.(runtime.Unstructured)
+			if !ok {
+				t.Fatalf("unexpected apply configuration %T", obj)
 			}
-			if object, ok := obj.(T); ok {
-				*applied = object.DeepCopyObject().(T)
+			sent := &unstructured.Unstructured{Object: config.UnstructuredContent()}
+			typed, err := scheme.New(sent.GroupVersionKind())
+			if err != nil {
+				return err
 			}
-			return nil
+			object, ok := typed.(T)
+			if !ok {
+				return nil
+			}
+			*applied = object
+			return runtime.DefaultUnstructuredConverter.FromUnstructured(sent.Object, object)
 		},
 	}).Build()
 }

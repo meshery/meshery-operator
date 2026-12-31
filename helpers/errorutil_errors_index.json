@@ -375,6 +375,23 @@
       ]
     },
     {
+      "code": "meshery-operator-1023",
+      "moniker": "ErrInvalidConversionHubCode",
+      "component": {
+        "name": "meshery-operator",
+        "type": "component"
+      },
+      "numericCode": "1023",
+      "severity": "alert",
+      "shortDescription": "Invalid conversion hub object",
+      "probableCause": [
+        "The conversion webhook received a nil or unexpected hub object type"
+      ],
+      "suggestedRemediation": [
+        "Check the conversion webhook configuration and the CRD versions in use"
+      ]
+    },
+    {
       "code": "meshery-operator-1024",
       "moniker": "ErrInvalidServiceAccountNameCode",
       "component": {
@@ -406,6 +423,40 @@
       ],
       "suggestedRemediation": [
         "Wait for the Broker controller to generate/repair the token, or recreate the meshery-nats-auth Secret with a valid token"
+      ]
+    },
+    {
+      "code": "meshery-operator-1026",
+      "moniker": "ErrBrokerConnzQueryCode",
+      "component": {
+        "name": "meshery-operator",
+        "type": "component"
+      },
+      "numericCode": "1026",
+      "severity": "alert",
+      "shortDescription": "Unable to query NATS /connz monitoring endpoint",
+      "probableCause": [
+        "The NATS pod monitoring port may be unreachable or returned an invalid payload"
+      ],
+      "suggestedRemediation": [
+        "Verify the NATS pod is running and exposing port 8222; the controller will retry on the next poll interval"
+      ]
+    },
+    {
+      "code": "meshery-operator-1027",
+      "moniker": "ErrAuthSecretMirrorConflictCode",
+      "component": {
+        "name": "meshery-operator",
+        "type": "component"
+      },
+      "numericCode": "1027",
+      "severity": "alert",
+      "shortDescription": "Unable to mirror the broker authentication Secret",
+      "probableCause": [
+        "A local Broker or another MeshSync already owns the auth Secret in this namespace, with a token that may differ from the cross-namespace broker's"
+      ],
+      "suggestedRemediation": [
+        "Point MeshSync at the local Broker, or remove the conflicting owner resource so its Secret is released before mirroring"
       ]
     }
   ],

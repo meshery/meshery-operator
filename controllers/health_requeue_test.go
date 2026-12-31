@@ -91,6 +91,9 @@ func TestHealthCheckRequeueContract(t *testing.T) {
 		b := &mesheryv1alpha1.Broker{
 			ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, Finalizers: []string{brokerFinalizer, otherFinalizer}},
 			Spec:       mesheryv1alpha1.BrokerSpec{Size: 1},
+			Status: mesheryv1alpha1.BrokerStatus{Conditions: []metav1.Condition{
+				{Type: legacyProcessingCondition, Status: metav1.ConditionTrue, Reason: "Reconciling"},
+			}},
 		}
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.Broker{}).WithObjects(b).Build()
 		c := interceptor.NewClient(base, interceptor.Funcs{Patch: ssaCreateOrIgnore})
@@ -109,6 +112,9 @@ func TestHealthCheckRequeueContract(t *testing.T) {
 		ready := meta.FindStatusCondition(current.Status.Conditions, "Ready")
 		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != healthCheckFailedReason {
 			t.Fatalf("Ready condition = %+v, want False/%s", ready, healthCheckFailedReason)
+		}
+		if stale := meta.FindStatusCondition(current.Status.Conditions, legacyProcessingCondition); stale != nil {
+			t.Errorf("the legacy %s condition must be dropped, found %+v", legacyProcessingCondition, stale)
 		}
 	})
 
@@ -188,4 +194,116 @@ func TestHealthCheckRequeueContract(t *testing.T) {
 		res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)})
 		assertReconcileContract(t, res, err, 0, true)
 	})
+}
+
+func TestDeletionRemovesLegacyFinalizer(t *testing.T) {
+	scheme := healthTestScheme(t)
+	ctx := context.Background()
+
+	t.Run("BrokerReconciler strips legacy finalizer when DeletionTimestamp is set", func(t *testing.T) {
+		b := &mesheryv1alpha1.Broker{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       testBrokerName,
+				Namespace:  testMesheryNamespace,
+				Finalizers: []string{brokerFinalizer},
+			},
+			Spec: mesheryv1alpha1.BrokerSpec{Size: 1},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.Broker{}).WithObjects(b).Build()
+		if err := c.Delete(ctx, b); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		// Verify fake client retained the object with DeletionTimestamp set due to finalizer.
+		pending := &mesheryv1alpha1.Broker{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(b), pending); err != nil || pending.DeletionTimestamp.IsZero() {
+			t.Fatalf("expected Broker pending deletion with finalizer, err=%v", err)
+		}
+
+		r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)})
+		assertReconcileContract(t, res, err, 0, false)
+
+		err = c.Get(ctx, client.ObjectKeyFromObject(b), &mesheryv1alpha1.Broker{})
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("expected Broker to be deleted after finalizer removal, got err=%v", err)
+		}
+	})
+
+	t.Run("MeshSyncReconciler strips legacy finalizer when DeletionTimestamp is set", func(t *testing.T) {
+		m := &mesheryv1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       testMeshSyncName,
+				Namespace:  testMesheryNamespace,
+				Finalizers: []string{meshsyncFinalizer},
+			},
+			Spec: mesheryv1alpha1.MeshSyncSpec{
+				Size: 1,
+				Broker: mesheryv1alpha1.MeshsyncBroker{
+					Custom: mesheryv1alpha1.CustomMeshsyncBroker{URL: testNatsURL},
+				},
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.MeshSync{}).WithObjects(m).Build()
+		if err := c.Delete(ctx, m); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		pending := &mesheryv1alpha1.MeshSync{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(m), pending); err != nil || pending.DeletionTimestamp.IsZero() {
+			t.Fatalf("expected MeshSync pending deletion with finalizer, err=%v", err)
+		}
+
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+		assertReconcileContract(t, res, err, 0, false)
+
+		err = c.Get(ctx, client.ObjectKeyFromObject(m), &mesheryv1alpha1.MeshSync{})
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("expected MeshSync to be deleted after finalizer removal, got err=%v", err)
+		}
+	})
+}
+
+// A resource that is Ready must not still say it is being reconciled.
+func TestReadyMeshSyncIsNotProcessing(t *testing.T) {
+	scheme := healthTestScheme(t)
+	ctx := context.Background()
+	m := &mesheryv1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testMesheryNamespace},
+		Spec: mesheryv1alpha1.MeshSyncSpec{
+			Size:   1,
+			Broker: mesheryv1alpha1.MeshsyncBroker{Custom: mesheryv1alpha1.CustomMeshsyncBroker{URL: testNatsURL}},
+		},
+	}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&mesheryv1alpha1.MeshSync{}, &appsv1.Deployment{}).WithObjects(m).Build()
+	c := interceptor.NewClient(base, interceptor.Funcs{Patch: ssaCreateOrIgnore})
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)}
+
+	// The first reconcile creates the Deployment, the second one sees it ready.
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	deployments := &appsv1.DeploymentList{}
+	if err := c.List(ctx, deployments, client.InNamespace(m.Namespace)); err != nil || len(deployments.Items) != 1 {
+		t.Fatalf("deployments = %d, err = %v, want one", len(deployments.Items), err)
+	}
+	deployment := &deployments.Items[0]
+	deployment.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+	if err := c.Status().Update(ctx, deployment); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	current := &mesheryv1alpha1.MeshSync{}
+	if err := c.Get(ctx, req.NamespacedName, current); err != nil {
+		t.Fatal(err)
+	}
+	if !meta.IsStatusConditionTrue(current.Status.Conditions, meshsyncReadyCondition) {
+		t.Fatalf("conditions = %+v, want Ready=True", current.Status.Conditions)
+	}
+	if meta.IsStatusConditionTrue(current.Status.Conditions, legacyProcessingCondition) {
+		t.Errorf("Processing is still True on a Ready MeshSync: %+v", current.Status.Conditions)
+	}
 }

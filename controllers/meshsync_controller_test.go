@@ -18,6 +18,8 @@ package controllers
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -704,6 +706,315 @@ func TestMeshSyncEnsureBrokerTokenSecretCrossNamespace(t *testing.T) {
 	}
 }
 
+const testStaleToken = "stale-token"
+
+func TestMeshSyncEnsureBrokerTokenSecretCleansUpMirroredSecret(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testOtherNamespace}
+	msUID := types.UID("test-meshsync-cleanup-uid")
+	brokerUID := types.UID("test-local-broker-uid")
+	isController := true
+
+	tests := []struct {
+		localBroker       *v1alpha1.Broker
+		broker            v1alpha1.MeshsyncBroker
+		name              string
+		ownerKind         string
+		ownerName         string
+		ownerUID          types.UID
+		expectOwnerKind   string
+		expectOwnerUID    types.UID
+		expectTokenSecret string
+		expectExists      bool
+	}{
+		{
+			name: "CustomURLDeletesOwnedMirror",
+			broker: v1alpha1.MeshsyncBroker{
+				Custom: v1alpha1.CustomMeshsyncBroker{URL: testNatsURL},
+			},
+			ownerKind: testMeshSyncKind,
+			ownerName: testSyncName,
+			ownerUID:  msUID,
+		},
+		{
+			name:      "UnsetBrokerDeletesOwnedMirror",
+			broker:    v1alpha1.MeshsyncBroker{},
+			ownerKind: testMeshSyncKind,
+			ownerName: testSyncName,
+			ownerUID:  msUID,
+		},
+		{
+			name: "SameNamespaceDeletesOwnedMirror",
+			broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: testBrokerName},
+			},
+			ownerKind: testMeshSyncKind,
+			ownerName: testSyncName,
+			ownerUID:  msUID,
+		},
+		{
+			name: "MissingSourceSecretDeletesOwnedMirror",
+			broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: testBrokerName, Namespace: testMesheryNamespace},
+			},
+			ownerKind: testMeshSyncKind,
+			ownerName: testSyncName,
+			ownerUID:  msUID,
+		},
+		{
+			name: "PreservesBrokerOwnedSecretInNamespace",
+			broker: v1alpha1.MeshsyncBroker{
+				Custom: v1alpha1.CustomMeshsyncBroker{URL: testNatsURL},
+			},
+			ownerKind:       testBrokerKind,
+			ownerName:       testBrokerName,
+			ownerUID:        brokerUID,
+			expectExists:    true,
+			expectOwnerKind: testBrokerKind,
+			expectOwnerUID:  brokerUID,
+		},
+		{
+			name: "LocalBrokerPreservesTokenViaOwnershipHandoff",
+			broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: testBrokerName},
+			},
+			ownerKind: testMeshSyncKind,
+			ownerName: testSyncName,
+			ownerUID:  msUID,
+			localBroker: &v1alpha1.Broker{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testBrokerName,
+					Namespace: testOtherNamespace,
+					UID:       brokerUID,
+				},
+			},
+			expectExists:      true,
+			expectOwnerKind:   testBrokerKind,
+			expectOwnerUID:    brokerUID,
+			expectTokenSecret: brokerpackage.AuthSecretName,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &v1alpha1.MeshSync{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testSyncName,
+					Namespace: testOtherNamespace,
+					UID:       msUID,
+				},
+				Spec: v1alpha1.MeshSyncSpec{
+					Broker: tt.broker,
+				},
+			}
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      brokerpackage.AuthSecretName,
+					Namespace: testOtherNamespace,
+					UID:       types.UID("test-mirror-secret-uid"),
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: v1alpha1.GroupVersion.String(),
+						Kind:       tt.ownerKind,
+						Name:       tt.ownerName,
+						UID:        tt.ownerUID,
+						Controller: &isController,
+					}},
+				},
+				Data: map[string][]byte{authTokenKey: []byte(testStaleToken)},
+			}
+			objs := []client.Object{m, secret}
+			if tt.localBroker != nil {
+				objs = append(objs, tt.localBroker)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+			secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if secretName != tt.expectTokenSecret {
+				t.Errorf("secretName = %q, want %q", secretName, tt.expectTokenSecret)
+			}
+
+			got := &corev1.Secret{}
+			getErr := c.Get(context.Background(), mirrorKey, got)
+			if !tt.expectExists {
+				if !apierrors.IsNotFound(getErr) {
+					t.Errorf("expected mirrored secret to be deleted, got err: %v", getErr)
+				}
+				return
+			}
+			if getErr != nil {
+				t.Fatalf("expected secret to remain, got err: %v", getErr)
+			}
+			if string(got.Data[authTokenKey]) != testStaleToken {
+				t.Errorf("token = %q, want %q preserved", string(got.Data[authTokenKey]), testStaleToken)
+			}
+			ctrlRef := metav1.GetControllerOf(got)
+			if ctrlRef == nil || ctrlRef.Kind != tt.expectOwnerKind || ctrlRef.UID != tt.expectOwnerUID {
+				t.Errorf("controller ownerRef = %+v, want %s/%s", ctrlRef, tt.expectOwnerKind, tt.expectOwnerUID)
+			}
+		})
+	}
+}
+
+func TestMeshSyncReconcileBrokerConfigCleansUpMirrorBeforeEndpointFailure(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testOtherNamespace}
+	msUID := types.UID("test-meshsync-early-cleanup-uid")
+	isController := true
+
+	tests := []struct {
+		name   string
+		broker v1alpha1.MeshsyncBroker
+	}{
+		{
+			name: "MissingSameNamespaceBrokerStillDeletesOwnedMirror",
+			broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Name: testBrokerName},
+			},
+		},
+		{
+			name: "DeletedCrossNamespaceSourceSecretAndServiceStillDeletesOwnedMirror",
+			broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{Namespace: testMesheryNamespace},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &v1alpha1.MeshSync{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testSyncName,
+					Namespace: testOtherNamespace,
+					UID:       msUID,
+				},
+				Spec: v1alpha1.MeshSyncSpec{
+					Broker: tt.broker,
+				},
+			}
+			mirror := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      brokerpackage.AuthSecretName,
+					Namespace: testOtherNamespace,
+					UID:       types.UID("test-early-mirror-uid"),
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: v1alpha1.GroupVersion.String(),
+						Kind:       testMeshSyncKind,
+						Name:       testSyncName,
+						UID:        msUID,
+						Controller: &isController,
+					}},
+				},
+				Data: map[string][]byte{authTokenKey: []byte(testStaleToken)},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(m, mirror).Build()
+			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+
+			if err := r.reconcileBrokerConfig(context.Background(), m); err == nil {
+				t.Fatal("expected broker/endpoint lookup error, got nil")
+			}
+			if err := c.Get(context.Background(), mirrorKey, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+				t.Errorf("expected mirrored secret to be deleted before endpoint error, got err: %v", err)
+			}
+		})
+	}
+}
+
+func TestMeshSyncEnsureBrokerTokenSecretDoesNotOverwriteHandedOffSecret(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+	mirrorKey := types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: testOtherNamespace}
+	msUID := types.UID("test-meshsync-handoff-restore-uid")
+	brokerUID := types.UID("test-broker-handoff-restore-uid")
+	isController := true
+	const handedOffToken = "handed-off-token"
+
+	m := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testSyncName,
+			Namespace: testOtherNamespace,
+			UID:       msUID,
+		},
+		Spec: v1alpha1.MeshSyncSpec{
+			Broker: v1alpha1.MeshsyncBroker{
+				Native: v1alpha1.NativeMeshsyncBroker{
+					Name:      testBrokerName,
+					Namespace: testMesheryNamespace,
+				},
+			},
+		},
+	}
+	localBroker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testBrokerName,
+			Namespace: testOtherNamespace,
+			UID:       brokerUID,
+		},
+	}
+	mirror := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      brokerpackage.AuthSecretName,
+			Namespace: testOtherNamespace,
+			UID:       types.UID("test-mirror-handoff-uid"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: v1alpha1.GroupVersion.String(),
+				Kind:       testMeshSyncKind,
+				Name:       testSyncName,
+				UID:        msUID,
+				Controller: &isController,
+			}},
+		},
+		Data: map[string][]byte{authTokenKey: []byte(handedOffToken)},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(m, localBroker, mirror).Build()
+	r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+
+	secretName, _, err := r.ensureBrokerTokenSecret(context.Background(), m)
+	if err != nil {
+		t.Fatalf("handoff reconcile failed: %v", err)
+	}
+	if secretName != "" {
+		t.Errorf("secretName = %q, want empty while source Secret is missing", secretName)
+	}
+
+	restoredSrc := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      brokerpackage.AuthSecretName,
+			Namespace: testMesheryNamespace,
+		},
+		Data: map[string][]byte{authTokenKey: []byte("restored-source-token")},
+	}
+	if createErr := c.Create(context.Background(), restoredSrc); createErr != nil {
+		t.Fatalf("create restored source Secret: %v", createErr)
+	}
+
+	secretName, _, err = r.ensureBrokerTokenSecret(context.Background(), m)
+	if err == nil {
+		t.Fatal("expected error when attempting to mirror over Broker-controlled Secret, got nil")
+	}
+	if secretName != "" {
+		t.Errorf("secretName = %q, want empty on mirror ownership conflict", secretName)
+	}
+
+	got := &corev1.Secret{}
+	if err := c.Get(context.Background(), mirrorKey, got); err != nil {
+		t.Fatalf("get Secret after source restore: %v", err)
+	}
+	if string(got.Data[authTokenKey]) != handedOffToken {
+		t.Errorf("token = %q, want %q preserved", string(got.Data[authTokenKey]), handedOffToken)
+	}
+	if len(got.OwnerReferences) != 1 {
+		t.Fatalf("OwnerReferences count = %d, want 1 (%+v)", len(got.OwnerReferences), got.OwnerReferences)
+	}
+	ctrlRef := metav1.GetControllerOf(got)
+	if ctrlRef == nil || ctrlRef.Kind != testBrokerKind || ctrlRef.UID != brokerUID {
+		t.Errorf("controller ownerRef = %+v, want %s/%s", ctrlRef, testBrokerKind, brokerUID)
+	}
+}
+
 func TestMeshSyncEnsureBrokerTokenSecretMissingToken(t *testing.T) {
 	scheme := setupMeshSyncTestScheme(t)
 
@@ -838,8 +1149,8 @@ func TestMeshSyncFailuresAreReportedOnReady(t *testing.T) {
 		m := newMeshSync()
 		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.MeshSync{}).WithObjects(m).Build()
 		c := interceptor.NewClient(base, interceptor.Funcs{
-			Patch: func(_ context.Context, _ client.WithWatch, o client.Object, _ client.Patch, _ ...client.PatchOption) error {
-				return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, o.GetName(), nil)
+			Apply: func(_ context.Context, _ client.WithWatch, _ runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, m.Name, nil)
 			},
 		})
 		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
@@ -873,11 +1184,10 @@ func TestMeshSyncReconcileAppliesServiceAccount(t *testing.T) {
 			m := &v1alpha1.MeshSync{ObjectMeta: metav1.ObjectMeta{Name: testSyncName, Namespace: testMesheryNamespace, UID: "meshsync-identity-uid"}}
 			var applied *appsv1.Deployment
 			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(m).Build(), interceptor.Funcs{
-				Patch: func(_ context.Context, _ client.WithWatch, o client.Object, _ client.Patch, _ ...client.PatchOption) error {
-					if d, ok := o.(*appsv1.Deployment); ok {
-						applied = d.DeepCopy()
-					}
-					return nil
+				Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+					var err error
+					applied, err = deploymentFromApply(obj)
+					return err
 				},
 			})
 			r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), ServiceAccountName: configured}
@@ -1348,4 +1658,57 @@ func TestMeshSyncReconcileBrokerConfigCustomURLPrecedence(t *testing.T) {
 	if meshsync.Status.PublishingTo != sanitizedURL {
 		t.Errorf("PublishingTo = %q, want sanitized %q", meshsync.Status.PublishingTo, sanitizedURL)
 	}
+}
+
+func TestMeshSyncTierConfigDoesNotRollDeployment(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	reconcileAndCapture := func(m *v1alpha1.MeshSync) *appsv1.Deployment {
+		t.Helper()
+		var applied *appsv1.Deployment
+		c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(m).Build(), interceptor.Funcs{
+			Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				var err error
+				applied, err = deploymentFromApply(obj)
+				return err
+			},
+		})
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+		if err := r.reconcileMeshsync(context.Background(), m); err != nil {
+			t.Fatalf("reconcileMeshsync: %v", err)
+		}
+		if applied == nil {
+			t.Fatal("expected Deployment to be applied")
+		}
+		return applied
+	}
+
+	base := &v1alpha1.MeshSync{
+		ObjectMeta: metav1.ObjectMeta{Name: testSyncName, Namespace: testMesheryNamespace, UID: "meshsync-tier-uid"},
+		Spec:       v1alpha1.MeshSyncSpec{Size: 1},
+		Status:     v1alpha1.MeshSyncStatus{PublishingTo: testNatsURL},
+	}
+	withTier := base.DeepCopy()
+	withTier.Spec.TierConfig = &v1alpha1.MeshsyncTierConfig{
+		Mode:          "tiered",
+		EnabledInfra:  []string{"istio"},
+		DisabledInfra: []string{"grafana-operator"},
+	}
+
+	depBefore := reconcileAndCapture(base)
+	depAfter := reconcileAndCapture(withTier)
+
+	if !reflect.DeepEqual(depBefore.Spec, depAfter.Spec) {
+		t.Errorf("Deployment spec changed on TierConfig update (would trigger unnecessary rollout):\n before=%+v\n after=%+v", depBefore.Spec, depAfter.Spec)
+	}
+}
+
+// deploymentFromApply decodes the Deployment sent to Client.Apply.
+func deploymentFromApply(obj runtime.ApplyConfiguration) (*appsv1.Deployment, error) {
+	u, ok := obj.(runtime.Unstructured)
+	if !ok {
+		return nil, fmt.Errorf("unexpected apply configuration %T", obj)
+	}
+	deployment := &appsv1.Deployment{}
+	return deployment, runtime.DefaultUnstructuredConverter.FromUnstructured(u.UnstructuredContent(), deployment)
 }
