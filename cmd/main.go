@@ -155,6 +155,7 @@ func main() {
 		Clientset:  clientset,
 		Log:        ctrl.Log.WithName("Broker"),
 		Scheme:     mgr.GetScheme(),
+		HostIP:     os.Getenv("HOST_IP"),
 	}
 
 	if err = mReconciler.SetupWithManager(mgr); err != nil {

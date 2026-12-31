@@ -647,6 +647,21 @@ func TestRenderedInstallManifestWiresMeshSyncServiceAccount(t *testing.T) {
 	}
 }
 
+// TestRenderedInstallManifestSetsHostIP checks that the operator Deployment gets
+// its node's IP, which the Broker's NodePort endpoint is built from.
+func TestRenderedInstallManifestSetsHostIP(t *testing.T) {
+	operator := &appsv1.Deployment{}
+	decodeRendered(t, renderedInstallManifest(t), "Deployment", "meshery-operator", operator)
+	for _, container := range operator.Spec.Template.Spec.Containers {
+		for _, e := range container.Env {
+			if e.Name == "HOST_IP" && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "status.hostIP" {
+				return
+			}
+		}
+	}
+	t.Error("operator Deployment does not set HOST_IP from status.hostIP")
+}
+
 // renderedServiceAccountEnv returns the operator's MESHSYNC_SERVICE_ACCOUNT,
 // failing unless it is the contract value and resolves cleanly.
 func renderedServiceAccountEnv(t *testing.T, operator *appsv1.Deployment) string {

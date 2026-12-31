@@ -51,6 +51,9 @@ type BrokerReconciler struct {
 	Recorder     record.EventRecorder
 	ConnzQuerier brokerpackage.ConnzQuerier
 	Log          logr.Logger
+	// HostIP is the IP of the node the operator runs on, from HOST_IP. A NodePort
+	// broker is advertised on it. Empty falls back to the API server host.
+	HostIP string
 }
 
 const (
@@ -284,9 +287,18 @@ func apiServerHost(cfg *rest.Config) string {
 	return cfg.Host
 }
 
+// nodePortHost returns the address a NodePort broker is advertised on: the host
+// IP, or the API server host when it is not set (an older chart, or make run).
+func (r *BrokerReconciler) nodePortHost() string {
+	if r.HostIP != "" {
+		return r.HostIP
+	}
+	return apiServerHost(r.KubeConfig)
+}
+
 // getBrokerEndpoint retrieves the broker endpoint
 func (r *BrokerReconciler) getBrokerEndpoint(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) error {
-	if err := brokerpackage.GetEndpoint(ctx, baseResource, r.Client, apiServerHost(r.KubeConfig)); err != nil {
+	if err := brokerpackage.GetEndpoint(ctx, baseResource, r.Client, r.nodePortHost()); err != nil {
 		err = ErrGetEndpoint(err)
 		log.Error(err, "Unable to get the broker endpoint")
 		_ = r.updateStatusCondition(ctx, baseResource, "Ready", v1.ConditionFalse, "EndpointFailed", err.Error())
