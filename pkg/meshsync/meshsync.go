@@ -84,6 +84,9 @@ type Object interface {
 // tokenSecret names the NATS auth Secret in the MeshSync's namespace, or "" when
 // the broker runs without token auth. opts are passed to GetServerObject.
 func GetObjects(m *mesheryv1alpha1.MeshSync, tokenSecret string, opts ...ServerOption) []Object {
+	if m == nil {
+		return nil
+	}
 	return []Object{GetServerObject(m, tokenSecret, opts...)}
 }
 
@@ -96,13 +99,20 @@ func GetObjects(m *mesheryv1alpha1.MeshSync, tokenSecret string, opts ...ServerO
 func GetServerObject(m *mesheryv1alpha1.MeshSync, tokenSecret string, opts ...ServerOption) Object {
 	obj := &v1.Deployment{}
 	Deployment.DeepCopyInto(obj)
-	obj.Namespace = m.Namespace
-	obj.Name = m.Name
+	if m != nil {
+		obj.Namespace = m.Namespace
+		obj.Name = m.Name
+	}
 	size := desiredReplicas(m)
 	obj.Spec.Replicas = &size
 	if len(obj.Spec.Template.Spec.Containers) > 0 {
-		applyImage(&obj.Spec.Template.Spec.Containers[0], m.Spec.Repository, m.Spec.Version)
-		version := effectiveVersion(m.Spec.Repository, m.Spec.Version)
+		var rawRepo, rawVersion string
+		if m != nil {
+			rawRepo = m.Spec.Repository
+			rawVersion = m.Spec.Version
+		}
+		applyImage(&obj.Spec.Template.Spec.Containers[0], rawRepo, rawVersion)
+		version := effectiveVersion(rawRepo, rawVersion)
 		applyProbes(&obj.Spec.Template.Spec.Containers[0], version)
 		setBrokerURL(&obj.Spec.Template.Spec.Containers[0], resolveBrokerURL(m), tokenSecret)
 	}
@@ -300,14 +310,18 @@ func removeEnv(env []corev1.EnvVar, names ...string) []corev1.EnvVar {
 
 // withTokenUserinfo splices the $(NATS_TOKEN) reference into the URL as
 // userinfo: nats://host:port -> nats://$(NATS_TOKEN)@host:port. URLs already
-// carrying userinfo are left untouched.
+// carrying userinfo in their authority are left untouched.
 func withTokenUserinfo(u string) string {
 	i := strings.Index(u, "://")
 	if i < 0 {
 		return u
 	}
 	rest := u[i+3:]
-	if strings.Contains(rest, "@") {
+	authority := rest
+	if sep := strings.IndexAny(rest, "/?#"); sep >= 0 {
+		authority = rest[:sep]
+	}
+	if strings.Contains(authority, "@") {
 		return u
 	}
 	return u[:i+3] + "$(" + natsTokenEnv + ")@" + rest
@@ -317,7 +331,7 @@ func withTokenUserinfo(u string) string {
 // size never applies a zero-replica Deployment that CheckHealth (which
 // expects one ready replica) would report unhealthy forever.
 func desiredReplicas(m *mesheryv1alpha1.MeshSync) int32 {
-	if m.Spec.Size > 0 {
+	if m != nil && m.Spec.Size > 0 {
 		return m.Spec.Size
 	}
 	return 1
