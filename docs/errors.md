@@ -76,7 +76,7 @@ a code and message are available, but it is deprecated - prefer the full
 All error registries use the MeshKit form: `controllers/error.go` (codes
 `1001`-`1012` and `1017`), `pkg/broker/error.go` (`1013`-`1016`),
 `pkg/meshsync/error.go` (`1018`-`1021`), `api/v1alpha1/error.go` (`1023`), and
-`cmd/error.go` (`1027`-`1030`, the startup `ENABLE_WEBHOOKS` / serving-certificate
+`cmd/error.go` (`1028`-`1031`, the startup `ENABLE_WEBHOOKS` / serving-certificate
 checks). The meshsync registry was renumbered and
 renamed from its original `1013`-`1016` to resolve a code-and-name collision with the
 broker registry, and the controllers' `ErrMarshal` outlier (`11049`) was renumbered

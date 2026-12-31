@@ -95,17 +95,17 @@ controller-runtime's default, pinned by a test).
 | `ENABLE_WEBHOOKS` | Serving certificate | Result |
 |---|---|---|
 | `true` (any `strconv.ParseBool` true form) | cert and key present | Webhooks served. |
-| `true` | either file absent | Exit with MeshKit error `1028`. Explicitly enabled without a certificate is a misconfiguration. |
+| `true` | either file absent | Exit with MeshKit error `1029`. Explicitly enabled without a certificate is a misconfiguration. |
 | `false` (any false form) | not inspected | Webhooks not served; a plain `Conversion webhooks disabled` info line is logged, since this is the chosen setting. |
 | unset or empty | cert and key present | Webhooks served. |
 | unset or empty | both absent | Webhooks not served; a `WARNING: conversion webhooks disabled` line is logged with the reason and the directory. |
-| unset or empty | only one present | Exit with MeshKit error `1029` (a broken mount, not an absent one). |
-| anything else | not inspected | Exit with MeshKit error `1027`. |
+| unset or empty | only one present | Exit with MeshKit error `1030` (a broken mount, not an absent one). |
+| anything else | not inspected | Exit with MeshKit error `1028`. |
 
 A certificate path that exists but cannot be inspected, is a directory or
 another kind of non-regular file, is an empty file (a Secret that is not fully
 synced), or cannot be opened by the manager's user (a Secret mounted with a
-mode that user may not read) exits with `1030` in every mode that inspects it.
+mode that user may not read) exits with `1031` in every mode that inspects it.
 
 The unset row is the fail-safe one. Operator Helm charts older than `v1.0.51`
 set no `ENABLE_WEBHOOKS`, mount no certificate, and pull the moving
@@ -231,6 +231,23 @@ not completion of Pod termination or cloud LoadBalancer deprovisioning.
 
 The migration does not depend on the MeshSync deployment-strategy fix in #941.
 Until a referenced MeshSync rollout can finish, legacy resources are retained.
+
+### Mirrored broker auth Secret
+
+When a MeshSync references a native Broker in another namespace, the MeshSync
+reconciler mirrors that namespace's `meshery-nats-auth` Secret into the
+MeshSync namespace under the same name, controlled by the MeshSync CR, so the
+MeshSync Deployment can mount the token. The mirror's lifecycle follows the
+reference: when MeshSync switches to a custom broker URL, a same-namespace
+Broker, or no Broker, or when the source Secret disappears, the reconciler
+removes the mirror it owns before resolving the new endpoint, so a stale
+cross-namespace credential never lingers. Two guards apply. A Secret
+controlled by anything other than that MeshSync CR is never deleted or
+overwritten; mirroring over it fails with a structured error naming the
+controller. And when a Broker already runs in the MeshSync namespace, the
+mirror is handed to that Broker instead of deleted - ownership transfers with
+the token intact, so the running NATS server is not rotated under itself.
+Deletes carry UID and resourceVersion preconditions.
 
 ### Managed-component images
 

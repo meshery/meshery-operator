@@ -259,6 +259,22 @@ var _ = Describe("Controller update reconciliation", func() {
 			g.Expect(k8sClient.Get(ctx, svcKey, svc)).To(Succeed())
 			g.Expect(svc.Spec.Type).To(Equal(corev1.ServiceTypeNodePort))
 		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("clearing spec.service.type reverts the live Service back to ClusterIP")
+		Eventually(func() error {
+			current := &mesheryv1alpha1.Broker{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, current); err != nil {
+				return err
+			}
+			current.Spec.Service.Type = ""
+			return k8sClient.Update(ctx, current)
+		}, 5*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			svc := &corev1.Service{}
+			g.Expect(k8sClient.Get(ctx, svcKey, svc)).To(Succeed())
+			g.Expect(svc.Spec.Type).To(Equal(corev1.ServiceTypeClusterIP))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
 	})
 
 	It("rejects loadBalancerClass on a non-LoadBalancer service via CEL", func() {
@@ -523,6 +539,25 @@ var _ = Describe("Controller update reconciliation", func() {
 			recreated := &corev1.Secret{}
 			g.Expect(k8sClient.Get(ctx, mirrorKey, recreated)).To(Succeed())
 			g.Expect(string(recreated.Data[authTokenKey])).To(Equal(secretToken))
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("switching MeshSync to a custom broker URL deletes the mirrored auth Secret")
+		Eventually(func() error {
+			current := &mesheryv1alpha1.MeshSync{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}, current); err != nil {
+				return err
+			}
+			current.Spec.Broker = mesheryv1alpha1.MeshsyncBroker{
+				Custom: mesheryv1alpha1.CustomMeshsyncBroker{
+					URL: testNatsURL,
+				},
+			}
+			return k8sClient.Update(ctx, current)
+		}, 5*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			err := k8sClient.Get(ctx, mirrorKey, &corev1.Secret{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
 	})
 

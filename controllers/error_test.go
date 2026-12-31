@@ -104,7 +104,7 @@ func TestErrorCodesUnique(t *testing.T) {
 		ErrGetBrokerCode, ErrCreateBrokerCode, ErrReconcileBrokerCode,
 		ErrReconcileCRCode, ErrDeleteMeshsyncCode, ErrDeleteBrokerCode,
 		ErrCheckHealthCode, ErrGetEndpointCode, ErrUpdateResourceCode, ErrMarshalCode,
-		ErrCleanupBrokerCode, ErrAuthSecretMissingTokenCode,
+		ErrCleanupBrokerCode, ErrAuthSecretMissingTokenCode, ErrAuthSecretMirrorConflictCode,
 	}
 	seen := make(map[string]bool, len(codes))
 	for _, c := range codes {
@@ -121,6 +121,10 @@ func TestErrCleanupBroker(t *testing.T) {
 
 func TestErrAuthSecretMissingToken(t *testing.T) {
 	assertMeshkitError(t, ErrAuthSecretMissingToken("meshery", "meshery-nats-auth"), ErrAuthSecretMissingTokenCode, "meshery/meshery-nats-auth contains an empty or missing auth token")
+}
+
+func TestErrAuthSecretMirrorConflict(t *testing.T) {
+	assertMeshkitError(t, ErrAuthSecretMirrorConflict("meshery", "meshery-nats-auth", "Broker", "meshery-broker"), ErrAuthSecretMirrorConflictCode, "Secret meshery/meshery-nats-auth is controlled by Broker/meshery-broker")
 }
 
 func TestErrConstructorsHandleNilError(t *testing.T) {
