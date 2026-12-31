@@ -24,21 +24,22 @@ import (
 // Error codes. Codes are unique within this component; allocate the next free
 // code from helpers/component_info.json and bump its next_error_code.
 const (
-	ErrGetMeshsyncCode            = "1001"
-	ErrCreateMeshsyncCode         = "1002"
-	ErrReconcileMeshsyncCode      = "1003"
-	ErrGetBrokerCode              = "1004"
-	ErrCreateBrokerCode           = "1005"
-	ErrReconcileBrokerCode        = "1006"
-	ErrReconcileCRCode            = "1007"
-	ErrDeleteMeshsyncCode         = "1008"
-	ErrDeleteBrokerCode           = "1009"
-	ErrCheckHealthCode            = "1010"
-	ErrGetEndpointCode            = "1011"
-	ErrUpdateResourceCode         = "1012"
-	ErrMarshalCode                = "1017"
-	ErrCleanupBrokerCode          = "1022"
-	ErrAuthSecretMissingTokenCode = "1025"
+	ErrGetMeshsyncCode              = "1001"
+	ErrCreateMeshsyncCode           = "1002"
+	ErrReconcileMeshsyncCode        = "1003"
+	ErrGetBrokerCode                = "1004"
+	ErrCreateBrokerCode             = "1005"
+	ErrReconcileBrokerCode          = "1006"
+	ErrReconcileCRCode              = "1007"
+	ErrDeleteMeshsyncCode           = "1008"
+	ErrDeleteBrokerCode             = "1009"
+	ErrCheckHealthCode              = "1010"
+	ErrGetEndpointCode              = "1011"
+	ErrUpdateResourceCode           = "1012"
+	ErrMarshalCode                  = "1017"
+	ErrCleanupBrokerCode            = "1022"
+	ErrAuthSecretMissingTokenCode   = "1025"
+	ErrAuthSecretMirrorConflictCode = "1027"
 )
 
 func errorString(err error) string {
@@ -181,4 +182,15 @@ func ErrAuthSecretMissingToken(namespace, name string) error {
 		[]string{fmt.Sprintf("Secret %s/%s contains an empty or missing auth token", namespace, name)},
 		[]string{"The broker authentication Secret was created without a token, or the token has not been generated yet"},
 		[]string{"Wait for the Broker controller to generate/repair the token, or recreate the meshery-nats-auth Secret with a valid token"})
+}
+
+// ErrAuthSecretMirrorConflict is returned when the mirrored broker auth Secret
+// in the MeshSync namespace is controlled by another resource, so mirroring the
+// cross-namespace token over it would overwrite that resource's credential.
+func ErrAuthSecretMirrorConflict(namespace, name, ownerKind, ownerName string) error {
+	return meshkiterrors.New(ErrAuthSecretMirrorConflictCode, meshkiterrors.Alert,
+		[]string{"Unable to mirror the broker authentication Secret"},
+		[]string{fmt.Sprintf("Secret %s/%s is controlled by %s/%s", namespace, name, ownerKind, ownerName)},
+		[]string{"A local Broker or another MeshSync already owns the auth Secret in this namespace, with a token that may differ from the cross-namespace broker's"},
+		[]string{"Point MeshSync at the local Broker, or remove the conflicting owner resource so its Secret is released before mirroring"})
 }

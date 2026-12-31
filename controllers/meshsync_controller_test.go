@@ -987,8 +987,8 @@ func TestMeshSyncEnsureBrokerTokenSecretDoesNotOverwriteHandedOffSecret(t *testi
 		},
 		Data: map[string][]byte{authTokenKey: []byte("restored-source-token")},
 	}
-	if err := c.Create(context.Background(), restoredSrc); err != nil {
-		t.Fatalf("create restored source Secret: %v", err)
+	if createErr := c.Create(context.Background(), restoredSrc); createErr != nil {
+		t.Fatalf("create restored source Secret: %v", createErr)
 	}
 
 	secretName, err = r.ensureBrokerTokenSecret(context.Background(), m)

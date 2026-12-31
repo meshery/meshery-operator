@@ -18,7 +18,6 @@ package controllers
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -527,7 +526,7 @@ func (r *MeshSyncReconciler) mirrorAuthSecret(ctx context.Context, m *mesheryv1a
 	}
 	if err == nil {
 		if ctrlRef := v1.GetControllerOf(existing); ctrlRef != nil && ctrlRef.UID != m.UID {
-			return fmt.Errorf("cannot mirror auth secret %s/%s: controlled by %s/%s", m.Namespace, brokerpackage.AuthSecretName, ctrlRef.Kind, ctrlRef.Name)
+			return ErrAuthSecretMirrorConflict(m.Namespace, brokerpackage.AuthSecretName, ctrlRef.Kind, ctrlRef.Name)
 		}
 	}
 
