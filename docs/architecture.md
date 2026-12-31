@@ -195,6 +195,23 @@ not completion of Pod termination or cloud LoadBalancer deprovisioning.
 The migration does not depend on the MeshSync deployment-strategy fix in #941.
 Until a referenced MeshSync rollout can finish, legacy resources are retained.
 
+### Mirrored broker auth Secret
+
+When a MeshSync references a native Broker in another namespace, the MeshSync
+reconciler mirrors that namespace's `meshery-nats-auth` Secret into the
+MeshSync namespace under the same name, controlled by the MeshSync CR, so the
+MeshSync Deployment can mount the token. The mirror's lifecycle follows the
+reference: when MeshSync switches to a custom broker URL, a same-namespace
+Broker, or no Broker, or when the source Secret disappears, the reconciler
+removes the mirror it owns before resolving the new endpoint, so a stale
+cross-namespace credential never lingers. Two guards apply. A Secret
+controlled by anything other than that MeshSync CR is never deleted or
+overwritten; mirroring over it fails with a structured error naming the
+controller. And when a Broker already runs in the MeshSync namespace, the
+mirror is handed to that Broker instead of deleted - ownership transfers with
+the token intact, so the running NATS server is not rotated under itself.
+Deletes carry UID and resourceVersion preconditions.
+
 ### Managed-component images
 
 Every managed-component image resolves through one path, `resolveVersion` for

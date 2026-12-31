@@ -540,6 +540,25 @@ var _ = Describe("Controller update reconciliation", func() {
 			g.Expect(k8sClient.Get(ctx, mirrorKey, recreated)).To(Succeed())
 			g.Expect(string(recreated.Data[authTokenKey])).To(Equal(secretToken))
 		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		By("switching MeshSync to a custom broker URL deletes the mirrored auth Secret")
+		Eventually(func() error {
+			current := &mesheryv1alpha1.MeshSync{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: testMeshSyncName, Namespace: meshsyncNs}, current); err != nil {
+				return err
+			}
+			current.Spec.Broker = mesheryv1alpha1.MeshsyncBroker{
+				Custom: mesheryv1alpha1.CustomMeshsyncBroker{
+					URL: testNatsURL,
+				},
+			}
+			return k8sClient.Update(ctx, current)
+		}, 5*time.Second, 250*time.Millisecond).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			err := k8sClient.Get(ctx, mirrorKey, &corev1.Secret{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
 	})
 
 	It("re-reconciles cross-namespace MeshSync and updates the mirrored auth Secret when the source Secret rotates", func() {
