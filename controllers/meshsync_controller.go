@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -91,7 +92,7 @@ const natsTokenSecretKey = "token"
 // +kubebuilder:rbac:groups=meshery.io,resources=brokers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile reconciles the MeshSync resource
@@ -439,6 +440,9 @@ func (r *MeshSyncReconciler) updateStatusCondition(ctx context.Context, meshsync
 // it preserves namespace-only references by deriving the endpoint directly from
 // the namespace's client Service.
 func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) error {
+	if err := r.cleanupObsoleteMirroredSecret(ctx, baseResource); err != nil {
+		return err
+	}
 	if baseResource.Spec.Broker.Custom.URL != "" {
 		// Custom broker URLs may contain userinfo credentials; sanitize to keep
 		// the status field credential-free.
@@ -484,16 +488,21 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 // custom broker URL is configured).
 func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mesheryv1alpha1.MeshSync) (string, error) {
 	if m.Spec.Broker.Custom.URL != "" || m.Spec.Broker.Native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
-		return "", nil
+		return "", r.deleteOrHandoffOwnedMirroredSecret(ctx, m)
 	}
 	brokerNamespace := m.Spec.Broker.Native.Namespace
 	if brokerNamespace == "" {
 		brokerNamespace = m.Namespace
 	}
+	if brokerNamespace == m.Namespace {
+		if err := r.deleteOrHandoffOwnedMirroredSecret(ctx, m); err != nil {
+			return "", err
+		}
+	}
 	src := &corev1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: brokerNamespace}, src); err != nil {
 		if kubeerror.IsNotFound(err) {
-			return "", nil // token auth not in use
+			return "", r.deleteOrHandoffOwnedMirroredSecret(ctx, m)
 		}
 		return "", err
 	}
@@ -504,6 +513,24 @@ func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mes
 		return brokerpackage.AuthSecretName, nil
 	}
 
+	if err := r.mirrorAuthSecret(ctx, m, src); err != nil {
+		return "", err
+	}
+	return brokerpackage.AuthSecretName, nil
+}
+
+func (r *MeshSyncReconciler) mirrorAuthSecret(ctx context.Context, m *mesheryv1alpha1.MeshSync, src *corev1.Secret) error {
+	existing := &corev1.Secret{}
+	err := r.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: m.Namespace}, existing)
+	if err != nil && !kubeerror.IsNotFound(err) {
+		return err
+	}
+	if err == nil {
+		if ctrlRef := v1.GetControllerOf(existing); ctrlRef != nil && ctrlRef.UID != m.UID {
+			return fmt.Errorf("cannot mirror auth secret %s/%s: controlled by %s/%s", m.Namespace, brokerpackage.AuthSecretName, ctrlRef.Kind, ctrlRef.Name)
+		}
+	}
+
 	mirror := &corev1.Secret{
 		TypeMeta:   v1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: v1.ObjectMeta{Name: brokerpackage.AuthSecretName, Namespace: m.Namespace, Labels: src.Labels},
@@ -511,12 +538,94 @@ func (r *MeshSyncReconciler) ensureBrokerTokenSecret(ctx context.Context, m *mes
 		Data:       src.Data,
 	}
 	if err := util.SetControllerReference(m, mirror, r.Scheme); err != nil {
-		return "", err
+		return err
 	}
-	if err := r.apply(ctx, mirror); err != nil {
-		return "", err
+	return r.apply(ctx, mirror)
+}
+
+func (r *MeshSyncReconciler) cleanupObsoleteMirroredSecret(ctx context.Context, m *mesheryv1alpha1.MeshSync) error {
+	if m == nil {
+		return nil
 	}
-	return brokerpackage.AuthSecretName, nil
+	if m.Spec.Broker.Custom.URL != "" || m.Spec.Broker.Native == (mesheryv1alpha1.NativeMeshsyncBroker{}) {
+		return r.deleteOrHandoffOwnedMirroredSecret(ctx, m)
+	}
+	brokerNamespace := m.Spec.Broker.Native.Namespace
+	if brokerNamespace == "" || brokerNamespace == m.Namespace {
+		return r.deleteOrHandoffOwnedMirroredSecret(ctx, m)
+	}
+	src := &corev1.Secret{}
+	err := r.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: brokerNamespace}, src)
+	if kubeerror.IsNotFound(err) {
+		return r.deleteOrHandoffOwnedMirroredSecret(ctx, m)
+	}
+	return err
+}
+
+func (r *MeshSyncReconciler) deleteOrHandoffOwnedMirroredSecret(ctx context.Context, m *mesheryv1alpha1.MeshSync) error {
+	if m == nil || m.UID == "" {
+		return nil
+	}
+	existing := &corev1.Secret{}
+	err := r.Get(ctx, types.NamespacedName{Name: brokerpackage.AuthSecretName, Namespace: m.Namespace}, existing)
+	if err != nil {
+		if kubeerror.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if !v1.IsControlledBy(existing, m) {
+		return nil
+	}
+	if localBroker, ok, err := r.findLocalBroker(ctx, m); err != nil {
+		return err
+	} else if ok {
+		return r.handoffSecretToBroker(ctx, m, existing, localBroker)
+	}
+	uid, rv := existing.UID, existing.ResourceVersion
+	if err := r.Delete(ctx, existing, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !kubeerror.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+func (r *MeshSyncReconciler) findLocalBroker(ctx context.Context, m *mesheryv1alpha1.MeshSync) (*mesheryv1alpha1.Broker, bool, error) {
+	var brokers mesheryv1alpha1.BrokerList
+	if err := r.List(ctx, &brokers, client.InNamespace(m.Namespace)); err != nil {
+		return nil, false, err
+	}
+	if len(brokers.Items) == 0 {
+		return nil, false, nil
+	}
+	for i := range brokers.Items {
+		if brokers.Items[i].DeletionTimestamp == nil && brokers.Items[i].Name == m.Spec.Broker.Native.Name {
+			return &brokers.Items[i], true, nil
+		}
+	}
+	for i := range brokers.Items {
+		if brokers.Items[i].DeletionTimestamp == nil {
+			return &brokers.Items[i], true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func (r *MeshSyncReconciler) handoffSecretToBroker(ctx context.Context, m *mesheryv1alpha1.MeshSync, existing *corev1.Secret, broker *mesheryv1alpha1.Broker) error {
+	filtered := make([]v1.OwnerReference, 0, len(existing.OwnerReferences))
+	for _, ref := range existing.OwnerReferences {
+		if ref.UID == m.UID {
+			continue
+		}
+		filtered = append(filtered, ref)
+	}
+	existing.OwnerReferences = filtered
+	if err := util.SetControllerReference(broker, existing, r.Scheme); err != nil {
+		return err
+	}
+	if err := r.Update(ctx, existing); err != nil && !kubeerror.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 // natsURL builds a scheme-qualified, credential-free broker URL.
