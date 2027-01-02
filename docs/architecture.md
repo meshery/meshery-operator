@@ -83,7 +83,9 @@ so the webhook must be running for either version to be served.
 ## Controllers (`controllers/`)
 
 Both reconcilers follow the same shape (`Reconcile` → main reconcile
-→ health check → status patch) and implement:
+→ health check → single status update, requeuing after 5s on a `409` conflict;
+Broker's connection-summary poll still patches `Status.Connections` when
+changed) and implement:
 
 - **Deletion** - Kubernetes garbage-collects owned resources through controller
   owner references, including when the operator disappears during namespace

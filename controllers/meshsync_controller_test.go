@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/meshery/meshery-operator/api/v1alpha1"
@@ -1711,4 +1712,105 @@ func deploymentFromApply(obj runtime.ApplyConfiguration) (*appsv1.Deployment, er
 	}
 	deployment := &appsv1.Deployment{}
 	return deployment, runtime.DefaultUnstructuredConverter.FromUnstructured(u.UnstructuredContent(), deployment)
+}
+
+func TestMeshSyncSingleStatusWriteAndConflictHandling(t *testing.T) {
+	scheme := setupMeshSyncTestScheme(t)
+
+	applyReadyDeployment := func(obj runtime.ApplyConfiguration) error {
+		applied, ok := obj.(runtime.Unstructured)
+		if !ok {
+			return nil
+		}
+		dep := &appsv1.Deployment{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied.UnstructuredContent(), dep); err != nil {
+			return err
+		}
+		dep.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(dep)
+		if err != nil {
+			return err
+		}
+		applied.SetUnstructuredContent(content)
+		return nil
+	}
+
+	t.Run("performs a single status write on healthy reconciliation", func(t *testing.T) {
+		m := &v1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testMesheryNamespace, Generation: 1},
+			Spec: v1alpha1.MeshSyncSpec{
+				Size:   1,
+				Broker: v1alpha1.MeshsyncBroker{Custom: v1alpha1.CustomMeshsyncBroker{URL: testNatsURL}},
+			},
+		}
+		dep := meshsyncpackage.GetServerObject(m, "").(*appsv1.Deployment)
+		dep.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		updateCalls, patchCalls := 0, 0
+		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(m, &appsv1.Deployment{}).WithObjects(m, dep).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				return applyReadyDeployment(obj)
+			},
+			SubResourceUpdate: func(ctx context.Context, cli client.Client, _ string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				updateCalls++
+				return cli.Status().Update(ctx, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, cli client.Client, _ string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				patchCalls++
+				return cli.Status().Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+		res, err := r.performReconciliation(context.Background(), logr.Discard(), m.DeepCopy())
+		if err != nil || !res.IsZero() {
+			t.Fatalf("performReconciliation = (%+v, %v), want zero result and nil err", res, err)
+		}
+		if updateCalls != 1 || patchCalls != 0 {
+			t.Fatalf("status update=%d patch=%d, want 1 Update and 0 Patch", updateCalls, patchCalls)
+		}
+		stored := &v1alpha1.MeshSync{}
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(m), stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status.PublishingTo != testNatsURL {
+			t.Errorf("PublishingTo = %q, want %q", stored.Status.PublishingTo, testNatsURL)
+		}
+		if !meta.IsStatusConditionTrue(stored.Status.Conditions, meshsyncReadyCondition) {
+			t.Errorf("Ready condition = %+v, want True", stored.Status.Conditions)
+		}
+	})
+
+	t.Run("requeues on 409 conflict without calling patch", func(t *testing.T) {
+		m := &v1alpha1.MeshSync{
+			ObjectMeta: metav1.ObjectMeta{Name: testMeshSyncName, Namespace: testMesheryNamespace, Generation: 1},
+			Spec: v1alpha1.MeshSyncSpec{
+				Size:   1,
+				Broker: v1alpha1.MeshsyncBroker{Custom: v1alpha1.CustomMeshsyncBroker{URL: testNatsURL}},
+			},
+		}
+		dep := meshsyncpackage.GetServerObject(m, "").(*appsv1.Deployment)
+		dep.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		patchCalls := 0
+		base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(m, &appsv1.Deployment{}).WithObjects(m, dep).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+				return applyReadyDeployment(obj)
+			},
+			SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+				return apierrors.NewConflict(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "meshsyncs"}, obj.GetName(), nil)
+			},
+			SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+				patchCalls++
+				return nil
+			},
+		})
+		r := &MeshSyncReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: &rest.Config{}}
+		res, err := r.performReconciliation(context.Background(), logr.Discard(), m.DeepCopy())
+		if err != nil || res.RequeueAfter != 5*time.Second {
+			t.Fatalf("performReconciliation = (%+v, %v), want RequeueAfter=5s and nil err", res, err)
+		}
+		if patchCalls != 0 {
+			t.Errorf("patchCalls = %d, want 0 after status update conflict", patchCalls)
+		}
+	})
 }
