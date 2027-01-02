@@ -34,6 +34,27 @@ const (
 
 var servedAdmissionVersions = []string{"v1alpha1", "v1alpha2"}
 
+func removeBrokerAndExpectDefault(ctx context.Context, m *mesheryv1alpha1.MeshSync) {
+	GinkgoHelper()
+	By("removing the broker and waiting for the template endpoint to be restored")
+	key := client.ObjectKeyFromObject(m)
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"broker":null}}`))
+	Expect(k8sClient.Patch(ctx, m, patch)).To(Succeed())
+
+	Eventually(func(g Gomega) {
+		current := &mesheryv1alpha1.MeshSync{}
+		g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+		g.Expect(current.Status.PublishingTo).To(BeEmpty())
+
+		deployment := &appsv1.Deployment{}
+		g.Expect(k8sClient.Get(ctx, key, deployment)).To(Succeed())
+		g.Expect(deployment.Spec.Template.Spec.Containers).ToNot(BeEmpty())
+		g.Expect(deployment.Spec.Template.Spec.Containers[0].Env).To(ContainElement(
+			corev1.EnvVar{Name: testBrokerURLEnv, Value: "nats://localhost:4222"},
+		))
+	}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+}
+
 var _ = Describe("Controller update reconciliation", func() {
 	ctx := context.Background()
 
@@ -111,6 +132,7 @@ var _ = Describe("Controller update reconciliation", func() {
 			service.Spec.Ports[0].Port = updatedPort
 			Expect(k8sClient.Update(ctx, service)).To(Succeed())
 			expectEndpoint(updatedPort)
+			removeBrokerAndExpectDefault(ctx, meshsync)
 		},
 		Entry("in the same namespace", "broker-service-local", "broker-service-local"),
 		Entry("across namespaces", "broker-service-remote", "meshsync-service-remote"),
@@ -918,6 +940,7 @@ var _ = Describe("Broker upgrade cleanup", func() {
 			}
 			g.Expect(foundBrokerURL).To(BeTrue())
 		}, 15*time.Second, 250*time.Millisecond).Should(Succeed())
+		removeBrokerAndExpectDefault(ctx, meshsync)
 	})
 })
 

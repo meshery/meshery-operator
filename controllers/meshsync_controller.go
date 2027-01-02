@@ -435,6 +435,10 @@ func (r *MeshSyncReconciler) reconcileBrokerConfig(ctx context.Context, baseReso
 		// token auth) reaches the MeshSync pod via a secretKeyRef and $(VAR)
 		// expansion, never through this broadly-readable field.
 		baseResource.Status.PublishingTo = natsURL(brokerresource.Status.Endpoint.Internal)
+	} else {
+		// The Deployment builder falls back to status when there is no custom URL.
+		// Clear the old endpoint so removing a broker restores the template default.
+		baseResource.Status.PublishingTo = ""
 	}
 
 	return nil
