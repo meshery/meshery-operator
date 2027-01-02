@@ -19,6 +19,8 @@ package main
 import (
 	"flag"
 	"testing"
+
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 )
 
 const (
@@ -114,7 +116,7 @@ func TestBindManagerFlagsAndOptions(t *testing.T) {
 			}
 
 			ns := resolveLeaderElectionNamespace(cfg.namespace)
-			opts := newManagerOptions(cfg, ns)
+			opts := newManagerOptions(cfg, ns, webhookServerOptions())
 
 			if opts.LeaderElection != tc.wantLeaderElec {
 				t.Errorf("LeaderElection = %v, want %v", opts.LeaderElection, tc.wantLeaderElec)
@@ -138,5 +140,28 @@ func TestBindManagerFlagsAndOptions(t *testing.T) {
 				t.Errorf("HealthProbeBindAddress = %q, want %q", opts.HealthProbeBindAddress, ":8081")
 			}
 		})
+	}
+}
+
+// TestNewManagerOptionsServesTheCheckedWebhookOptions pins the webhook server to
+// the options main passes in, the ones resolveWebhookEnablement checked, so the
+// server cannot load a certificate from a path the check did not inspect.
+func TestNewManagerOptionsServesTheCheckedWebhookOptions(t *testing.T) {
+	t.Parallel()
+
+	checked := webhookServerOptions()
+	checked.CertDir = t.TempDir()
+
+	opts := newManagerOptions(managerConfig{}, "", checked)
+	srv, ok := opts.WebhookServer.(*webhook.DefaultServer)
+	if !ok {
+		t.Fatalf("WebhookServer is %T, want *webhook.DefaultServer", opts.WebhookServer)
+	}
+	got := srv.Options
+	if got.CertDir != checked.CertDir || got.CertName != checked.CertName ||
+		got.KeyName != checked.KeyName || got.Port != checked.Port {
+		t.Fatalf("webhook server options %s/{%s,%s}:%d, want the checked %s/{%s,%s}:%d",
+			got.CertDir, got.CertName, got.KeyName, got.Port,
+			checked.CertDir, checked.CertName, checked.KeyName, checked.Port)
 	}
 }

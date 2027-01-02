@@ -22,7 +22,7 @@ The Makefile works from a checkout path containing a space; keep recipes that wa
 
 | Command | Purpose |
 |---|---|
-| `make build` | Compile `cmd/main.go` into `bin/manager`. |
+| `make build` | Compile the `./cmd` package (entrypoint `cmd/main.go`) into `bin/manager`. Build the package, never the file - `cmd/` holds more than `main.go`. |
 | `make test` | `manifests generate fmt vet`, then unit + envtest suites (auto-resolves `KUBEBUILDER_ASSETS` via `setup-envtest`). |
 | `go test ./pkg/... -skip '^TestAPIs$'` | Just the fast unit tests (resource builders, pure helpers) - no control plane. The `-skip` leaves out `pkg/broker`'s envtest suite. |
 | `go test ./controllers/... ./pkg/broker/...` | Just the Ginkgo/Gomega envtest suites. Needs `KUBEBUILDER_ASSETS` set as `make test` sets it, or `BeforeSuite` fails ([docs/testing.md](docs/testing.md#2-integration-envtest)). |
