@@ -31,12 +31,14 @@ import (
 // previously came from meshkit's GetEndpoint) and is trivially unit-testable
 // across Service types (WS-3 §6.2.3, WS-6).
 //
+// nodePortHost is a node IP or the API server URL; only NodePort Services use it.
+//
 // Returned addresses are host:port (no scheme); callers add the nats:// scheme
 // at the point of use. external is empty when the Service exposes no external
 // address yet. pending is true specifically when a LoadBalancer Service has not
 // been assigned ingress yet, signalling the caller that the address will arrive
 // via a later Service watch event rather than needing a busy requeue.
-func DeriveEndpoint(svc *corev1.Service, apiServerURL string) (internal, external string, pending bool) {
+func DeriveEndpoint(svc *corev1.Service, nodePortHost string) (internal, external string, pending bool) {
 	port := clientServicePort(svc)
 	if port == nil {
 		return "", "", false
@@ -53,7 +55,7 @@ func DeriveEndpoint(svc *corev1.Service, apiServerURL string) (internal, externa
 		}
 	case corev1.ServiceTypeNodePort:
 		if port.NodePort > 0 {
-			if host := apiServerHostOnly(apiServerURL); host != "" {
+			if host := hostOnly(nodePortHost); host != "" {
 				external = net.JoinHostPort(host, strconv.Itoa(int(port.NodePort)))
 			}
 		}
@@ -102,17 +104,16 @@ func loadBalancerHost(svc *corev1.Service) string {
 	return ""
 }
 
-// apiServerHostOnly extracts the bare host from the API server URL, used as the
-// node address for NodePort Services (clusters without a cloud LoadBalancer).
-func apiServerHostOnly(apiServerURL string) string {
-	if apiServerURL == "" {
+// hostOnly extracts the bare host from a node IP or the API server URL.
+func hostOnly(address string) string {
+	if address == "" {
 		return ""
 	}
-	if u, err := url.Parse(apiServerURL); err == nil && u.Hostname() != "" {
+	if u, err := url.Parse(address); err == nil && u.Hostname() != "" {
 		return u.Hostname()
 	}
-	if host, _, err := net.SplitHostPort(apiServerURL); err == nil {
+	if host, _, err := net.SplitHostPort(address); err == nil {
 		return host
 	}
-	return apiServerURL
+	return address
 }

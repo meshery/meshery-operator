@@ -138,6 +138,11 @@ generation only when the StatefulSet returned by Server-Side Apply has observed
 its generation and has all desired replicas updated and ready on the same
 revision. During a rollout, available replicas can still serve the published
 endpoint while the Broker reports `Ready=False` with `RolloutInProgress`.
+For a NodePort Service, the external endpoint uses the IP of the node the operator
+runs on. The Deployment passes it in `HOST_IP` (from `status.hostIP`), so the
+operator needs no access to nodes. If `HOST_IP` is not set, the endpoint uses the
+API server host. `externalEndpointOverride` wins over both. `HOST_IP` is usually an
+internal address, so clients outside that network need the override.
 `pkg/meshsync/meshsync.go` injects the broker URL and checks health. MeshSync's
 container probes are version-gated (`applyProbes`): pods
 running MeshSync ≥ v1.0.1 - the first release that serves `/healthz` (liveness)

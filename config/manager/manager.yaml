@@ -78,6 +78,12 @@ spec:
         # ServiceAccount (for charts that predate the dedicated one).
         - name: MESHSYNC_SERVICE_ACCOUNT
           value: meshery-meshsync
+        # A NodePort broker is advertised on this address. Unset, the operator
+        # falls back to the API server host.
+        - name: HOST_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIP
         livenessProbe:
           httpGet:
             path: /healthz

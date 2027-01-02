@@ -197,6 +197,10 @@ spec:
                 env:
                 - name: MESHSYNC_SERVICE_ACCOUNT
                   value: meshery-meshsync
+                - name: HOST_IP
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: status.hostIP
                 image: meshery/meshery-operator:1.0.7
                 imagePullPolicy: IfNotPresent
                 livenessProbe:

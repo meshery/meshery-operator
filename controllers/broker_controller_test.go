@@ -1196,7 +1196,8 @@ func TestAPIServerHost(t *testing.T) {
 	}
 }
 
-func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
+func TestGetBrokerEndpoint(t *testing.T) {
+	const testHostIP = "172.18.0.2"
 	scheme := setupMeshSyncTestScheme(t)
 	wantInternal := testNatsClusterIP + ":4222"
 
@@ -1204,6 +1205,8 @@ func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
 		svcSpec      corev1.ServiceSpec
 		kubeConfig   *rest.Config
 		name         string
+		hostIP       string
+		override     string
 		wantExternal string
 		svcStatus    corev1.ServiceStatus
 	}{
@@ -1234,6 +1237,47 @@ func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
 			wantExternal: "nodeport-api.example.com:30422",
 		},
 		{
+			name: "NodePort prefers the host IP over the API server",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+			kubeConfig:   &rest.Config{Host: "https://10.96.0.1:443"},
+			hostIP:       testHostIP,
+			wantExternal: testHostIP + ":30422",
+		},
+		{
+			name: "NodePort with an IPv6 host IP",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+			hostIP:       "fd00::2",
+			wantExternal: "[fd00::2]:30422",
+		},
+		{
+			name: "NodePort override wins over the host IP",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeNodePort,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222, NodePort: 30422}},
+			},
+			hostIP:       testHostIP,
+			override:     "nats.example.com:4222",
+			wantExternal: "nats.example.com:4222",
+		},
+		{
+			name: "ClusterIP ignores the host IP",
+			svcSpec: corev1.ServiceSpec{
+				Type:      corev1.ServiceTypeClusterIP,
+				ClusterIP: testNatsClusterIP,
+				Ports:     []corev1.ServicePort{{Name: testNatsClientPort, Port: 4222}},
+			},
+			hostIP: testHostIP,
+		},
+		{
 			name: "LoadBalancer with nil KubeConfig",
 			svcSpec: corev1.ServiceSpec{
 				Type:      corev1.ServiceTypeLoadBalancer,
@@ -1257,6 +1301,7 @@ func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
 					Namespace: testMesheryNamespace,
 				},
 			}
+			broker.Spec.Service.ExternalEndpointOverride = tc.override
 			service := &corev1.Service{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      natsObjectName,
@@ -1267,7 +1312,7 @@ func TestGetBrokerEndpointNilKubeConfig(t *testing.T) {
 			}
 
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broker, service).Build()
-			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: tc.kubeConfig}
+			r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), KubeConfig: tc.kubeConfig, HostIP: tc.hostIP}
 
 			if err := r.getBrokerEndpoint(context.Background(), logr.Discard(), broker); err != nil {
 				t.Fatalf("getBrokerEndpoint failed: %v", err)

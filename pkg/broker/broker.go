@@ -266,13 +266,13 @@ func StatefulSetRolloutComplete(workload *v1.StatefulSet, replicas int32) bool {
 // them to the Broker status. Derivation is pure and non-blocking: it reads only
 // the Service spec/status (no TCP dials). Addresses are stored as host:port; the
 // nats:// scheme (and any token) is applied where the endpoint is consumed.
-func GetEndpoint(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client, apiServerURL string) error {
+func GetEndpoint(ctx context.Context, m *mesheryv1alpha1.Broker, c client.Client, nodePortHost string) error {
 	serviceObj := &corev1.Service{}
 	if err := c.Get(ctx, types.NamespacedName{Name: NATSServiceName, Namespace: m.Namespace}, serviceObj); err != nil {
 		return ErrGettingBrokerResource(err)
 	}
 
-	internal, external, _ := DeriveEndpoint(serviceObj, apiServerURL)
+	internal, external, _ := DeriveEndpoint(serviceObj, nodePortHost)
 	// An explicit override wins over auto-derivation (ingress/gateway, air-gapped,
 	// NAT topologies where TCP-derived external addresses are wrong).
 	if override := m.Spec.Service.ExternalEndpointOverride; override != "" {
