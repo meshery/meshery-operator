@@ -25,7 +25,6 @@ import (
 	mesheryv1alpha1 "github.com/meshery/meshery-operator/api/v1alpha1"
 	brokerpackage "github.com/meshery/meshery-operator/pkg/broker"
 	"github.com/meshery/meshery-operator/pkg/metrics"
-	"github.com/meshery/meshery-operator/pkg/utils"
 	meshkiterrors "github.com/meshery/meshkit/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -182,13 +181,7 @@ func (r *BrokerReconciler) performReconciliation(ctx context.Context, log logr.L
 		status, reason, message = v1.ConditionFalse, "RolloutInProgress", "Waiting for the NATS StatefulSet rollout to complete"
 	}
 	if err = r.updateStatusCondition(ctx, baseResource, "Ready", status, reason, message); err != nil {
-		log.Error(err, "Failed to update broker Ready condition")
-	}
-
-	// Publish first: MeshSync must see the new endpoint before cleanup waits
-	// for consumer rollouts. Do not prune on a failed/conflicting status patch.
-	if result, patchErr := r.patchBrokerStatus(ctx, log, baseResource); patchErr != nil || result.RequeueAfter > 0 {
-		return result, patchErr
+		return statusUpdateResult(log, err, brokerControllerName)
 	}
 	if !rolloutComplete {
 		r.reconcileBrokerConnections(ctx, log, baseResource)
@@ -217,7 +210,7 @@ func (r *BrokerReconciler) reconcileBrokerCleanup(ctx context.Context, baseResou
 	}
 	if condition := meta.FindStatusCondition(baseResource.Status.Conditions, "Cleanup"); condition != nil && condition.Status != v1.ConditionTrue {
 		if err := r.updateStatusCondition(ctx, baseResource, "Cleanup", v1.ConditionTrue, "CleanupSucceeded", "No obsolete legacy broker workloads or services remain"); err != nil {
-			return ctrl.Result{}, ErrUpdateResource(err)
+			return statusUpdateResult(r.Log, err, brokerControllerName)
 		}
 	}
 	return ctrl.Result{}, nil
@@ -264,6 +257,39 @@ func healthCheckResult(log logr.Logger, retryAfter time.Duration, err error) (ct
 	return ctrl.Result{}, err
 }
 
+func persistStatusCondition(
+	ctx context.Context,
+	statusClient client.StatusWriter,
+	obj client.Object,
+	conditions *[]v1.Condition,
+	conditionType string,
+	status v1.ConditionStatus,
+	reason, message string,
+	removeTypes ...string,
+) error {
+	for _, oldType := range removeTypes {
+		meta.RemoveStatusCondition(conditions, oldType)
+	}
+	meta.SetStatusCondition(conditions, v1.Condition{
+		Type:               conditionType,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: obj.GetGeneration(),
+	})
+	return statusClient.Update(ctx, obj)
+}
+
+func statusUpdateResult(log logr.Logger, err error, resource string) (ctrl.Result, error) {
+	if kubeerror.IsConflict(err) {
+		log.Error(err, "Conflict while updating "+resource+" status, requeuing to retry")
+		return ctrl.Result{RequeueAfter: healthCheckRetryInterval}, nil
+	}
+	wrapped := ErrUpdateResource(err)
+	log.Error(wrapped, "Unable to update "+resource+" status")
+	return ctrl.Result{}, wrapped
+}
+
 func (r *BrokerReconciler) checkBrokerHealthStatus(ctx context.Context, baseResource *mesheryv1alpha1.Broker) (time.Duration, error) {
 	return checkWorkloadHealth(
 		func() error { return brokerpackage.CheckHealth(ctx, baseResource, r.Client) },
@@ -293,29 +319,6 @@ func (r *BrokerReconciler) getBrokerEndpoint(ctx context.Context, log logr.Logge
 		return err
 	}
 	return nil
-}
-
-// patchBrokerStatus patches the broker resource status
-func (r *BrokerReconciler) patchBrokerStatus(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.Broker) (ctrl.Result, error) {
-	patch, err := utils.Marshal(baseResource)
-	if err != nil {
-		err = ErrMarshal(err)
-		log.Error(err, "Unable to marshal broker resource")
-		return ctrl.Result{}, err
-	}
-
-	err = r.Status().Patch(ctx, baseResource, client.RawPatch(types.MergePatchType, []byte(patch)))
-	if err != nil {
-		if kubeerror.IsConflict(err) {
-			log.Error(err, "Conflict while patching broker resource, requeuing to retry")
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		err = ErrUpdateResource(err)
-		log.Error(err, "Unable to patch broker resource")
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, nil
 }
 
 // reconcileBrokerConnections polls the NATS monitoring /connz endpoints and
@@ -353,27 +356,12 @@ func (r *BrokerReconciler) reconcileBrokerConnections(ctx context.Context, log l
 	baseResource.Status.Connections = summary
 }
 
-// updateStatusCondition updates the status condition and handles conflicts gracefully
 func (r *BrokerReconciler) updateStatusCondition(ctx context.Context, broker *mesheryv1alpha1.Broker, conditionType string, status v1.ConditionStatus, reason, message string) error {
-	log := r.Log.WithValues("broker", broker.Name, "namespace", broker.Namespace)
-
-	meta.RemoveStatusCondition(&broker.Status.Conditions, legacyProcessingCondition)
-	meta.SetStatusCondition(&broker.Status.Conditions, v1.Condition{
-		Type:               conditionType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: broker.GetGeneration(),
-	})
-
-	if err := r.Status().Update(ctx, broker); err != nil {
-		if kubeerror.IsConflict(err) {
-			log.V(1).Error(err, "Conflict while updating status, will retry on next reconcile")
-			return nil
-		}
-		return err
-	}
-	return nil
+	return persistStatusCondition(
+		ctx, r.Status(), broker, &broker.Status.Conditions,
+		conditionType, status, reason, message,
+		legacyProcessingCondition,
+	)
 }
 
 func (r *BrokerReconciler) SetupWithManager(mgr ctrl.Manager) error {

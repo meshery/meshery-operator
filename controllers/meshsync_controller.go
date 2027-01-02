@@ -27,11 +27,9 @@ import (
 	brokerpackage "github.com/meshery/meshery-operator/pkg/broker"
 	meshsyncpackage "github.com/meshery/meshery-operator/pkg/meshsync"
 	"github.com/meshery/meshery-operator/pkg/metrics"
-	"github.com/meshery/meshery-operator/pkg/utils"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	kubeerror "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	types "k8s.io/apimachinery/pkg/types"
@@ -294,13 +292,11 @@ func (r *MeshSyncReconciler) performReconciliation(ctx context.Context, log logr
 		return healthCheckResult(log, retryAfter, healthErr)
 	}
 
-	// Update status to Ready
 	if err := r.updateStatusCondition(ctx, baseResource, meshsyncReadyCondition, v1.ConditionTrue, "ReconciliationSuccessful", "meshsync reconciled successfully"); err != nil {
-		log.Error(err, "Failed to update meshsync status to Ready")
+		return statusUpdateResult(log, err, meshsyncControllerName)
 	}
 
-	// Patch the meshsync resource status
-	return r.patchMeshsyncStatus(ctx, log, baseResource)
+	return ctrl.Result{}, nil
 }
 
 func (r *MeshSyncReconciler) deployMeshsyncResources(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
@@ -326,26 +322,6 @@ func (r *MeshSyncReconciler) checkMeshsyncHealthStatus(ctx context.Context, base
 func (r *MeshSyncReconciler) checkMeshsyncHealth(ctx context.Context, baseResource *mesheryv1alpha1.MeshSync) error {
 	_, err := r.checkMeshsyncHealthStatus(ctx, baseResource)
 	return err
-}
-
-func (r *MeshSyncReconciler) patchMeshsyncStatus(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
-	patch, err := utils.Marshal(baseResource)
-	if err != nil {
-		err = ErrMarshal(err)
-		log.Error(err, "unable to marshal meshsync resource")
-		return ctrl.Result{}, err
-	}
-	err = r.Status().Patch(ctx, baseResource, client.RawPatch(types.MergePatchType, []byte(patch)))
-	if err != nil {
-		if kubeerror.IsConflict(err) {
-			log.Error(err, "conflict while patching meshsync resource, requeuing to retry")
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		err = ErrUpdateResource(err)
-		log.Error(err, "unable to patch meshsync resource")
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
 }
 
 func (r *MeshSyncReconciler) handleDeletion(ctx context.Context, log logr.Logger, baseResource *mesheryv1alpha1.MeshSync) (ctrl.Result, error) {
@@ -409,27 +385,12 @@ func (r *MeshSyncReconciler) Cleanup(ctx context.Context, baseResource *mesheryv
 	return nil
 }
 
-// updateStatusCondition updates the status condition and handles conflicts gracefully
 func (r *MeshSyncReconciler) updateStatusCondition(ctx context.Context, meshsync *mesheryv1alpha1.MeshSync, conditionType string, status v1.ConditionStatus, reason, message string) error {
-	log := r.Log.WithValues("meshsync", meshsync.Name, "namespace", meshsync.Namespace)
-
-	meta.RemoveStatusCondition(&meshsync.Status.Conditions, legacyFailedCondition)
-	meta.RemoveStatusCondition(&meshsync.Status.Conditions, legacyProcessingCondition)
-	meta.SetStatusCondition(&meshsync.Status.Conditions, v1.Condition{
-		Type:               conditionType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: meshsync.GetGeneration(),
-	})
-	if err := r.Status().Update(ctx, meshsync); err != nil {
-		if kubeerror.IsConflict(err) {
-			log.V(1).Error(err, "Conflict while updating status, will retry on next reconcile")
-			return nil
-		}
-		return err
-	}
-	return nil
+	return persistStatusCondition(
+		ctx, r.Status(), meshsync, &meshsync.Status.Conditions,
+		conditionType, status, reason, message,
+		legacyFailedCondition, legacyProcessingCondition,
+	)
 }
 
 // reconcileBrokerConfig derives the NATS endpoint for the MeshSync workload

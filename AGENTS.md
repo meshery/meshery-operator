@@ -41,7 +41,7 @@ The Makefile works from a checkout path containing a space; keep recipes that wa
 Component map - full detail in [docs/architecture.md](docs/architecture.md) and the [modernization plan](docs/proposals/operator-modernization-plan.md):
 
 - `api/v1alpha1/`, `api/v1alpha2/` - CRD Go types; `v1alpha2` is the conversion hub (storage version), `v1alpha1` a spoke served via the conversion webhook.
-- `controllers/` - Broker/MeshSync reconcilers: finalizer → create-or-sync owned objects → health check → status `Condition` patch; `pkg/metrics` recorded via named returns.
+- `controllers/` - Broker/MeshSync reconcilers: finalizer → create-or-sync owned objects → health check → single status update (`5s` requeue on `409` conflict; Broker `Status.Connections` still patches on change); `pkg/metrics` recorded via named returns.
 - `pkg/broker/` + `pkg/meshsync/` - hand-authored resource builders; the NATS topology is rendered from the vendored chart (`make nats-manifests`).
 - `pkg/client/v1alpha1/` - typed clientset consumed by Meshery Server; any `v1alpha1` change must preserve this surface.
 - `config/` - Kustomize bases; `bundle/` - the OLM bundle generated from `config/manifests`.

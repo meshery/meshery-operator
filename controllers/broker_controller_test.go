@@ -161,6 +161,7 @@ const (
 	testNatsClientPort   = "client"
 	testNatsURL          = "nats://10.96.0.10:4222"
 	authTokenKey         = "token"
+	testBrokerRevision   = "rev1"
 )
 
 var _ = Describe("The test cases for customize resource: Broker's controller ", func() {
@@ -1419,4 +1420,217 @@ func TestReconcileBrokerConnections(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testApplyReadyBroker(obj runtime.ApplyConfiguration) error {
+	applied, ok := obj.(runtime.Unstructured)
+	if !ok {
+		return nil
+	}
+	switch applied.GetObjectKind().GroupVersionKind().Kind {
+	case statefulSetKind:
+		sts := &v1.StatefulSet{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied.UnstructuredContent(), sts); err != nil {
+			return err
+		}
+		sts.Generation = 1
+		sts.Status = v1.StatefulSetStatus{
+			ObservedGeneration: 1,
+			Replicas:           1,
+			ReadyReplicas:      1,
+			UpdatedReplicas:    1,
+			CurrentRevision:    testBrokerRevision,
+			UpdateRevision:     testBrokerRevision,
+		}
+		content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(sts)
+		if err != nil {
+			return err
+		}
+		applied.SetUnstructuredContent(content)
+	case "Service":
+		svc := &corev1.Service{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied.UnstructuredContent(), svc); err != nil {
+			return err
+		}
+		if svc.Name == natsObjectName {
+			svc.Spec.ClusterIP = testNatsClusterIP
+		}
+		content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(svc)
+		if err != nil {
+			return err
+		}
+		applied.SetUnstructuredContent(content)
+	}
+	return nil
+}
+
+func testBrokerObjects(broker *v1alpha1.Broker) []client.Object {
+	objects := []client.Object{
+		broker,
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: brokerpackage.AuthSecretName, Namespace: broker.Namespace},
+			Data:       map[string][]byte{authTokenKey: []byte("test-token")},
+		},
+	}
+	for _, obj := range brokerpackage.GetObjects(broker) {
+		switch o := obj.(type) {
+		case *v1.StatefulSet:
+			o.Generation = 1
+			o.Status = v1.StatefulSetStatus{
+				ObservedGeneration: 1,
+				Replicas:           1,
+				ReadyReplicas:      1,
+				UpdatedReplicas:    1,
+				CurrentRevision:    testBrokerRevision,
+				UpdateRevision:     testBrokerRevision,
+			}
+		case *corev1.Service:
+			if o.Name == natsObjectName {
+				o.Spec.ClusterIP = testNatsClusterIP
+			}
+		}
+		objects = append(objects, obj.(client.Object))
+	}
+	return objects
+}
+
+func testBrokerSingleStatusWrite(t *testing.T, scheme *runtime.Scheme) {
+	t.Helper()
+	broker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID, Generation: 1},
+		Spec:       v1alpha1.BrokerSpec{Size: 1},
+		Status: v1alpha1.BrokerStatus{
+			Endpoint: v1alpha1.Endpoint{Internal: "10.96.0.10:4222", External: "203.0.113.10:4222"},
+			Connections: &v1alpha1.BrokerConnectionSummary{
+				TotalClients:      1,
+				ReachableReplicas: 1,
+				DesiredReplicas:   1,
+				Partial:           false,
+			},
+		},
+	}
+	objects := testBrokerObjects(broker)
+	updateCalls, patchCalls := 0, 0
+	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(broker, &v1.StatefulSet{}).WithObjects(objects...).Build()
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+			return testApplyReadyBroker(obj)
+		},
+		SubResourceUpdate: func(ctx context.Context, cli client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			updateCalls++
+			return cli.Status().Update(ctx, obj, opts...)
+		},
+		SubResourcePatch: func(ctx context.Context, cli client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			patchCalls++
+			return cli.Status().Patch(ctx, obj, patch, opts...)
+		},
+	})
+	r := &BrokerReconciler{
+		Client:       c,
+		Scheme:       scheme,
+		Log:          logr.Discard(),
+		ConnzQuerier: func(_ context.Context, _ string) (int32, error) { return 1, nil },
+	}
+	res, err := r.performReconciliation(context.Background(), logr.Discard(), broker.DeepCopy())
+	if err != nil || res.RequeueAfter != connzPollInterval {
+		t.Fatalf("performReconciliation = (%+v, %v), want RequeueAfter=%v and nil err", res, err, connzPollInterval)
+	}
+	if updateCalls != 1 || patchCalls != 0 {
+		t.Fatalf("status update=%d patch=%d, want 1 Update and 0 Patch", updateCalls, patchCalls)
+	}
+	stored := &v1alpha1.Broker{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(broker), stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status.Endpoint.External != "" {
+		t.Errorf("external endpoint = %q, want empty after revert to ClusterIP", stored.Status.Endpoint.External)
+	}
+	if !meta.IsStatusConditionTrue(stored.Status.Conditions, "Ready") {
+		t.Errorf("Ready condition = %+v, want True", stored.Status.Conditions)
+	}
+}
+
+func testBrokerReconcileStatusConflict(t *testing.T, scheme *runtime.Scheme) {
+	t.Helper()
+	broker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID, Generation: 1},
+		Spec:       v1alpha1.BrokerSpec{Size: 1},
+	}
+	objects := testBrokerObjects(broker)
+	patchCalls, listCalls := 0, 0
+	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(broker, &v1.StatefulSet{}).WithObjects(objects...).Build()
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+			return testApplyReadyBroker(obj)
+		},
+		List: func(ctx context.Context, cli client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			listCalls++
+			return cli.List(ctx, list, opts...)
+		},
+		SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+			return apierrors.NewConflict(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "brokers"}, obj.GetName(), nil)
+		},
+		SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+			patchCalls++
+			return nil
+		},
+	})
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+	res, err := r.performReconciliation(context.Background(), logr.Discard(), broker.DeepCopy())
+	if err != nil || res.RequeueAfter != healthCheckRetryInterval {
+		t.Fatalf("performReconciliation = (%+v, %v), want RequeueAfter=%v and nil err", res, err, healthCheckRetryInterval)
+	}
+	if patchCalls != 0 {
+		t.Errorf("patchCalls = %d, want 0 after status update conflict", patchCalls)
+	}
+	if listCalls != 0 {
+		t.Errorf("listCalls = %d, want 0 so cleanup does not run after status update conflict", listCalls)
+	}
+}
+
+func testBrokerCleanupStatusConflict(t *testing.T, scheme *runtime.Scheme) {
+	t.Helper()
+	broker := &v1alpha1.Broker{
+		ObjectMeta: metav1.ObjectMeta{Name: testBrokerName, Namespace: testMesheryNamespace, UID: testBrokerUID},
+		Status: v1alpha1.BrokerStatus{
+			Conditions: []metav1.Condition{{
+				Type:               "Cleanup",
+				Status:             metav1.ConditionFalse,
+				Reason:             "CleanupFailed",
+				Message:            "previous failure",
+				LastTransitionTime: metav1.Now(),
+			}},
+		},
+	}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(broker).WithObjects(broker).Build()
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+			return apierrors.NewConflict(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "brokers"}, obj.GetName(), nil)
+		},
+	})
+	r := &BrokerReconciler{Client: c, Scheme: scheme, Log: logr.Discard()}
+	res, err := r.reconcileBrokerCleanup(context.Background(), broker.DeepCopy())
+	if err != nil || res.RequeueAfter != healthCheckRetryInterval {
+		t.Fatalf("reconcileBrokerCleanup = (%+v, %v), want RequeueAfter=%v and nil err", res, err, healthCheckRetryInterval)
+	}
+}
+
+func TestBrokerSingleStatusWriteAndConflictHandling(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := k8sscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("performs one status write and clears stale external endpoint", func(t *testing.T) {
+		testBrokerSingleStatusWrite(t, scheme)
+	})
+	t.Run("requeues on 409 conflict during performReconciliation without patching", func(t *testing.T) {
+		testBrokerReconcileStatusConflict(t, scheme)
+	})
+	t.Run("requeues on 409 conflict when clearing Cleanup condition", func(t *testing.T) {
+		testBrokerCleanupStatusConflict(t, scheme)
+	})
 }
