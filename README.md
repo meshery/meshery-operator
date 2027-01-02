@@ -46,6 +46,8 @@ MeshSync runs under its own read-only ServiceAccount, `meshery-meshsync` (cluste
 <a href="https://github.com/meshery/meshsync"><img align="left" src="https://raw.githubusercontent.com/meshery/meshery-operator/refs/heads/master/.github/assets/images/readme/meshery-light-icon.svg"  width="165px" /></a>
 Meshery Broker ([docs](https://docs.meshery.io/concepts/architecture/broker)) is a custom Kubernetes controller that provides data streaming across independent components of Meshery whether those components are running inside or outside of the Kubernetes cluster.
 
+Broker credential Secrets that are managed by another controller, such as External Secrets, are recorded on the Broker's `broker.meshery.io/external-auth-secrets` annotation and left untouched while they are missing or empty. To return a Secret to Broker management, remove its name from that annotation (or remove the annotation) and ensure the other controller no longer owns the Secret. See [Broker authentication Secrets](docs/architecture.md#broker-authentication-secrets).
+
 <br />
 <br />
 <br />
